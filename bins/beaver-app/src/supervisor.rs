@@ -301,6 +301,11 @@ impl PlayerSupervisor {
                     };
 
                     let mut cmd = Command::new(&player_exe);
+                    #[cfg(target_os = "windows")]
+                    {
+                        use std::os::windows::process::CommandExt;
+                        cmd.creation_flags(0x0800_0000);
+                    }
                     cmd.arg("--pipe")
                         .arg(&pipe_name)
                         .arg("--token")

@@ -122,6 +122,11 @@ pub fn launch_external_mpv(exe: &Path, ctx: ExternalLaunchCtx) -> Result<(), Str
         ensure_lua_scripts().map_err(|e| format!("释放 Lua 脚本失败: {e}"))?;
 
     let mut cmd = Command::new(exe);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
     cmd.arg(&ctx.info.media_url)
         .arg(format!("--force-media-title={}", ctx.title))
         .arg(format!("--script={}", reporter_lua.display()))
