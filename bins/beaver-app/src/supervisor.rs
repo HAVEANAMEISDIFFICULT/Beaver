@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use beaver_core::{
     MediaKind, OnlineSubtitleItem, PlaySessionPayload, PlaybackStateSnapshot, ProgressReport,
+    SubtitleStylePreset,
 };
 use beaver_ipc::{
     AppToPlayer, IpcEnvelope, IpcPipeServer, PlayerControlCommand, PlayerToApp,
@@ -56,6 +57,10 @@ pub enum SupervisorAction {
     PlayerStarted,
     PlayerExited,
     ScaleModeChanged(String),
+    SubtitleSettingsChanged {
+        active_preset: u8,
+        presets: [SubtitleStylePreset; 2],
+    },
     RequestTrickplayThumb {
         thumb_index: u32,
     },
@@ -548,6 +553,19 @@ impl PlayerSupervisor {
                                             if let Ok(mut st) = state_arc.lock() {
                                                 st.pending_actions
                                                     .push_back(SupervisorAction::ScaleModeChanged(mode));
+                                            }
+                                        }
+                                        PlayerToApp::SubtitleSettingsChanged {
+                                            active_preset,
+                                            presets,
+                                        } => {
+                                            if let Ok(mut st) = state_arc.lock() {
+                                                st.pending_actions.push_back(
+                                                    SupervisorAction::SubtitleSettingsChanged {
+                                                        active_preset,
+                                                        presets,
+                                                    },
+                                                );
                                             }
                                         }
                                         PlayerToApp::RequestTrickplayThumb { thumb_index } => {

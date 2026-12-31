@@ -3,8 +3,8 @@ use std::time::{Duration, Instant};
 
 use beaver_core::{
     Anime4kPreset, CastAvatarStyle, DetailTitleStyle, EpisodeBackdropStyle, HdrMode, ProxyMode,
-    RequestIdentity, SeriesClickAction, SkipMarkerMode, VideoBackend, VideoOutputDriver,
-    mpv_logs_dir,
+    RequestIdentity, SeriesClickAction, SkipMarkerMode, SubAssOverride, VideoBackend,
+    VideoOutputDriver, mpv_logs_dir,
 };
 use beaver_storage::{
     SyncProviderKind, default_data_cache_dir, default_db_path, default_image_cache_dir,
@@ -449,29 +449,12 @@ fn settings_select_row_dynamic(
             .sample(&format!("setting:{key}"), Instant::now());
         let offset_y = anim.map(|(p, _)| 6.0 - 10.0 * (1.0 - p)).unwrap_or(6.0);
 
-        let mut menu = v_flex()
-            .id(ElementId::Name(format!("sel-menu-{key}").into()))
-            .w(px(300.))
-            .p_1p5()
+        let mut menu_list = v_flex()
+            .id(ElementId::Name(format!("sel-menu-list-{key}").into()))
+            .w_full()
             .gap_1()
-            .rounded_2xl()
-            .overflow_hidden()
-            .bg(rgba(0x1B1E_26FA))
-            .border_1()
-            .border_color(rgba(0xFFFF_FF28))
-            .shadow_lg()
-            .occlude()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                cx.stop_propagation();
-            })
-            .on_mouse_down_out(cx.listener(move |this, _, _, cx| {
-                if this.open_setting_dropdown == Some(key) {
-                    this.open_setting_dropdown = None;
-                    this.setting_dropdown_closed_at = Some((key, Instant::now()));
-                    this.dropdown_motion.clear(&format!("setting:{key}"));
-                    cx.notify();
-                }
-            }));
+            .max_h(px(300.))
+            .overflow_y_scroll();
 
         for (idx, (val, label)) in options.into_iter().enumerate() {
             let selected = val == current_val;
@@ -516,8 +499,33 @@ fn settings_select_row_dynamic(
                 this.dropdown_motion.clear(&format!("setting:{key}"));
                 on_sel(this, val.clone(), cx);
             }));
-            menu = menu.child(item);
+            menu_list = menu_list.child(item);
         }
+
+        let mut menu = v_flex()
+            .id(ElementId::Name(format!("sel-menu-{key}").into()))
+            .w(px(300.))
+            .p_1p5()
+            .rounded_2xl()
+            .overflow_hidden()
+            .bg(rgba(0x1B1E_26FA))
+            .border_1()
+            .border_color(rgba(0xFFFF_FF28))
+            .shadow_lg()
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                cx.stop_propagation();
+            })
+            .on_mouse_down_out(cx.listener(move |this, _, _, cx| {
+                if this.open_setting_dropdown == Some(key) {
+                    this.open_setting_dropdown = None;
+                    this.setting_dropdown_closed_at = Some((key, Instant::now()));
+                    this.dropdown_motion.clear(&format!("setting:{key}"));
+                    cx.notify();
+                }
+            }))
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .child(menu_list);
 
         if let Some((p, alpha)) = anim {
             menu = menu
@@ -2251,59 +2259,185 @@ fn render_player_cache_tab(
     .into_any_element()
 }
 
-/// 播放器 → 字幕样式
+/// 播放器 → 字幕样式（支持预设槽位 1/2、字体、大小、位置、描边、阴影、缩放、粗体与 ASS 覆盖模式）
 fn render_subtitle_style_tab(
     view: &mut BeaverAppView,
     cx: &mut Context<BeaverAppView>,
 ) -> AnyElement {
-    const SIZE_OPTS: &[(&str, &str)] = &[("小", "小"), ("标准", "标准"), ("大", "大"), ("超大", "超大")];
-    let cur_size = SIZE_OPTS
-        .iter()
-        .find(|(v, _)| *v == view.app_settings.subtitle_font_size.as_str())
-        .map(|(v, _)| *v)
-        .unwrap_or("标准");
+    let active_slot = view.app_settings.subtitle_active_preset.min(1);
+    let active = view.app_settings.active_subtitle_preset().normalized();
 
-    settings_group_card(vec![
+    let font_options: Vec<(String, String)> = if view.open_setting_dropdown == Some("sub-font") {
+        view.ensure_installed_fonts(cx)
+            .into_iter()
+            .map(|f| (f.clone(), f))
+            .collect()
+    } else {
+        vec![(active.font_family.clone(), active.font_family.clone())]
+    };
+
+    const ASS_OPTS: &[(SubAssOverride, &str)] = &[
+        (SubAssOverride::No, "No"),
+        (SubAssOverride::Yes, "Yes"),
+        (SubAssOverride::Scale, "Scale"),
+        (SubAssOverride::Force, "Force"),
+        (SubAssOverride::Strip, "Strip"),
+    ];
+
+    let preset_row = h_flex()
+        .w_full()
+        .px(px(24.))
+        .py(px(18.))
+        .gap_6()
+        .items_center()
+        .justify_between()
+        .child(row_text_block(
+            "当前字幕预设",
+            "提供 1 / 2 两套独立字幕样式槽位，播放器内可实时切换",
+        ))
+        .child(
+            h_flex()
+                .p(px(3.))
+                .rounded_full()
+                .bg(rgba(SETTINGS_SELECT_BG_RGBA))
+                .border_1()
+                .border_color(rgba(0xFFFF_FF1E))
+                .gap_1()
+                .flex_shrink_0()
+                .children([0u8, 1u8].into_iter().map(|slot| {
+                    let selected = active_slot == slot;
+                    let mut pill = div()
+                        .id(ElementId::Name(format!("sub-set-slot-{slot}").into()))
+                        .h(px(32.))
+                        .px(px(16.))
+                        .rounded_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .cursor_pointer()
+                        .child(format!("预设 {}", slot + 1));
+                    if selected {
+                        pill = pill
+                            .bg(rgba(GTV_PILL_WHITE_RGBA))
+                            .text_color(rgba(GTV_INK_DARK_RGBA));
+                    } else {
+                        pill = pill
+                            .text_color(rgba(GTV_TEXT_SECONDARY_RGBA))
+                            .hover(|s| s.text_color(rgba(GTV_TEXT_PRIMARY_RGBA)));
+                    }
+                    pill.on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_setting_dropdown = None;
+                        this.app_settings.subtitle_active_preset = slot;
+                        let cur = this.app_settings.active_subtitle_preset().normalized();
+                        this.app_settings.protect_ass_effects =
+                            cur.ass_override == SubAssOverride::No;
+                        this.sync_subtitle_sliders(window, cx);
+                        this.save_app_settings(
+                            Some(&format!("已切换至字幕预设 {}", slot + 1)),
+                            cx,
+                        );
+                    }))
+                })),
+        )
+        .into_any_element();
+
+    let style_card = settings_group_card(vec![
+        preset_row,
+        settings_select_row_dynamic(
+            "sub-font",
+            "字幕字体",
+            "用于渲染纯文本字幕及强制覆盖模式下的字幕字体",
+            active.font_family.clone(),
+            font_options,
+            active.font_family.clone(),
+            view,
+            |this, val, cx| {
+                this.app_settings.active_subtitle_preset_mut().font_family = val;
+                this.save_app_settings(Some("字幕字体已更新"), cx);
+            },
+            cx,
+        ),
+        settings_slider_row(
+            "字幕大小",
+            "基础字体字号（默认 40）",
+            &view.sub_font_size_slider,
+            active.font_size.to_string(),
+        ),
+        settings_slider_row(
+            "字幕位置",
+            "垂直位置百分比，越小越靠上（默认 100）",
+            &view.sub_pos_slider,
+            active.pos.to_string(),
+        ),
+        settings_slider_row(
+            "字幕描边",
+            "文字外描边粗细（默认 3）",
+            &view.sub_border_size_slider,
+            active.border_size.to_string(),
+        ),
+        settings_slider_row(
+            "字幕阴影偏移",
+            "文字阴影投影距离（默认 0）",
+            &view.sub_shadow_offset_slider,
+            active.shadow_offset.to_string(),
+        ),
+        settings_slider_row(
+            "字幕缩放",
+            "整体字幕缩放倍率（默认 1.0x）",
+            &view.sub_scale_slider,
+            active.scale_label(),
+        ),
         settings_toggle_row(
             view,
-            "sub-protect-ass",
-            "保护 ASS 特效字幕原始样式",
-            "默认启用 sub-ass-override=no 以还原番剧特效字幕",
-            view.app_settings.protect_ass_effects,
+            "sub-bold",
+            "粗体",
+            "加粗显示纯文本或覆盖模式字幕",
+            active.bold,
             |this, cx| {
-                this.app_settings.protect_ass_effects = !this.app_settings.protect_ass_effects;
+                let p = this.app_settings.active_subtitle_preset_mut();
+                p.bold = !p.bold;
                 this.save_app_settings(None, cx);
             },
             cx,
         ),
         settings_select_row(
-            "sub-font-size",
-            "默认字幕字号",
-            "适用于 SRT / VTT 等纯文本字幕",
-            cur_size,
-            SIZE_OPTS,
-            cur_size,
+            "sub-ass-override",
+            "强制覆盖 ASS/SSA 字幕",
+            active.ass_override.description(),
+            active.ass_override.display_name(),
+            ASS_OPTS,
+            active.ass_override,
             view,
             |this, val, cx| {
-                this.app_settings.subtitle_font_size = val.to_string();
-                this.save_app_settings(None, cx);
+                this.app_settings.active_subtitle_preset_mut().ass_override = val;
+                this.app_settings.protect_ass_effects = val == SubAssOverride::No;
+                this.save_app_settings(Some("ASS/SSA 覆盖模式已更新"), cx);
             },
             cx,
         ),
-        settings_toggle_row(
-            view,
-            "sub-dual",
-            "默认开启双字幕模式",
-            "可在播放器「音字」抽屉中同时选择主字幕与副字幕",
-            view.app_settings.dual_subtitle,
-            |this, cx| {
-                this.app_settings.dual_subtitle = !this.app_settings.dual_subtitle;
-                this.save_app_settings(None, cx);
-            },
-            cx,
-        ),
-    ])
-    .into_any_element()
+    ]);
+
+    let extra_card = settings_group_card(vec![settings_toggle_row(
+        view,
+        "sub-dual",
+        "默认开启双字幕模式",
+        "可在播放器「字幕」抽屉中同时选择主字幕与副字幕",
+        view.app_settings.dual_subtitle,
+        |this, cx| {
+            this.app_settings.dual_subtitle = !this.app_settings.dual_subtitle;
+            this.save_app_settings(None, cx);
+        },
+        cx,
+    )]);
+
+    v_flex()
+        .w_full()
+        .gap_5()
+        .child(style_card)
+        .child(extra_card)
+        .into_any_element()
 }
 
 /// 播放器 → 在线字幕源

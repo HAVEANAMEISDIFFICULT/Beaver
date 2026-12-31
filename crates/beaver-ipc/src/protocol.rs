@@ -1,4 +1,7 @@
-use beaver_core::{Anime4kPreset, OnlineSubtitleItem, PlaySessionPayload, PlaybackStateSnapshot};
+use beaver_core::{
+    Anime4kPreset, OnlineSubtitleItem, PlaySessionPayload, PlaybackStateSnapshot,
+    SubtitleStylePreset,
+};
 use serde::{Deserialize, Serialize};
 
 /// JSON-RPC 2.0 统一信封
@@ -114,6 +117,10 @@ pub enum PlayerToApp {
         episode_num: Option<u32>,
     },
     ScaleModeChanged(String),
+    SubtitleSettingsChanged {
+        active_preset: u8,
+        presets: [SubtitleStylePreset; 2],
+    },
     RequestTrickplayThumb {
         thumb_index: u32,
     },

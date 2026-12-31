@@ -7,7 +7,8 @@ use std::time::{Duration, Instant};
 
 use beaver_core::{
     Anime4kPreset, ChapterInfo, HdrMode, OnlineSubtitleItem, PlayEpisodeSummary, PlayRouteOption,
-    PlaybackStateSnapshot, SkipMarkerMode, SkipSegment, SkipSegmentKind, TrickplayInfo,
+    PlaybackStateSnapshot, SkipMarkerMode, SkipSegment, SkipSegmentKind, SubAssOverride,
+    SubtitleStylePreset, TrickplayInfo,
 };
 use beaver_danmaku::{DanmakuComment, DanmakuFilterConfig, DanmakuMode};
 use beaver_ipc::{AppToPlayer, IpcEnvelope, IpcPipeClient, PlayerControlCommand, PlayerToApp};
@@ -68,6 +69,88 @@ enum PlayerSettingsPage {
     HdrAndRoutes,
     Subtitles,
     Danmaku,
+}
+
+/// 播放器内「字幕设置」5 条可拖动滑块标识
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SubSliderKind {
+    FontSize,
+    Pos,
+    BorderSize,
+    ShadowOffset,
+    ScalePct,
+}
+
+impl SubSliderKind {
+    fn index(self) -> usize {
+        match self {
+            Self::FontSize => 0,
+            Self::Pos => 1,
+            Self::BorderSize => 2,
+            Self::ShadowOffset => 3,
+            Self::ScalePct => 4,
+        }
+    }
+
+    fn bounds(self) -> (f32, f32, f32) {
+        match self {
+            Self::FontSize => (16.0, 100.0, 1.0),
+            Self::Pos => (0.0, 150.0, 1.0),
+            Self::BorderSize => (0.0, 10.0, 1.0),
+            Self::ShadowOffset => (0.0, 10.0, 1.0),
+            Self::ScalePct => (50.0, 250.0, 10.0),
+        }
+    }
+}
+
+/// 播放器内「字幕设置」下拉弹出菜单标识
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SubDropdownKind {
+    Font,
+    AssOverride,
+}
+
+/// 收集系统已安装字体（置顶 `sans-serif` 与常见中文字体，避免每次打开重复枚举）
+fn collect_subtitle_fonts(cx: &App) -> Vec<String> {
+    const PREFERRED: &[&str] = &[
+        "Microsoft YaHei UI",
+        "Microsoft YaHei",
+        "Noto Sans CJK SC",
+        "Source Han Sans SC",
+        "HarmonyOS Sans SC",
+        "MiSans",
+        "PingFang SC",
+        "Sarasa Gothic SC",
+        "SimHei",
+        "SimSun",
+        "KaiTi",
+        "Segoe UI",
+        "Arial",
+    ];
+    let raw = cx.text_system().all_font_names();
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut out: Vec<String> = Vec::with_capacity(raw.len() + 1);
+    out.push("sans-serif".to_string());
+    seen.insert("sans-serif".to_string());
+
+    for &pref in PREFERRED {
+        if let Some(found) = raw.iter().find(|n| n.eq_ignore_ascii_case(pref))
+            && seen.insert(found.to_ascii_lowercase())
+        {
+            out.push(found.clone());
+        }
+    }
+    let mut rest: Vec<String> = raw
+        .into_iter()
+        .filter(|n| !n.trim().is_empty() && !n.starts_with('@'))
+        .collect();
+    rest.sort_by_key(|a| a.to_ascii_lowercase());
+    for name in rest {
+        if seen.insert(name.to_ascii_lowercase()) {
+            out.push(name);
+        }
+    }
+    out
 }
 
 /// 播放器跨线程共享运行时状态
@@ -135,6 +218,8 @@ pub struct PlayerSharedState {
     pub sub_delay_sec: f64,
     pub sub_scale: f64,
     pub protect_ass_effects: bool,
+    pub subtitle_active_preset: u8,
+    pub subtitle_presets: [SubtitleStylePreset; 2],
     pub scale_mode: VideoScaleMode,
     pub skip_mode: SkipMarkerMode,
     /// 当前剧集已自动跳过过的片段起点（防止用户手动拖回后循环跳转）
@@ -217,6 +302,8 @@ impl PlayerSharedState {
             sub_delay_sec: 0.0,
             sub_scale: 1.0,
             protect_ass_effects: true,
+            subtitle_active_preset: 0,
+            subtitle_presets: [SubtitleStylePreset::default(), SubtitleStylePreset::default()],
             scale_mode: VideoScaleMode::Fit,
             skip_mode: SkipMarkerMode::Manual,
             auto_skipped_starts: Vec::new(),
@@ -229,6 +316,28 @@ impl PlayerSharedState {
             hidden_cursor_pos: None,
             ipc_event_tx: None,
             state_rev: 0,
+        }
+    }
+
+    pub fn active_subtitle_preset_index(&self) -> usize {
+        (self.subtitle_active_preset as usize).min(1)
+    }
+
+    pub fn active_subtitle_preset(&self) -> &SubtitleStylePreset {
+        &self.subtitle_presets[self.active_subtitle_preset_index()]
+    }
+
+    pub fn active_subtitle_preset_mut(&mut self) -> &mut SubtitleStylePreset {
+        let idx = self.active_subtitle_preset_index();
+        &mut self.subtitle_presets[idx]
+    }
+
+    pub fn notify_subtitle_settings_changed(&self) {
+        if let Some(tx) = &self.ipc_event_tx {
+            let _ = tx.send(PlayerToApp::SubtitleSettingsChanged {
+                active_preset: self.subtitle_active_preset.min(1),
+                presets: self.subtitle_presets.clone(),
+            });
         }
     }
 
@@ -714,6 +823,12 @@ pub struct OverlayView {
     last_scale_factor: f32,
     /// 当前弹出抽屉的窗口矩形（用于捕获阶段判断滚轮是否应放行给抽屉内部滚动）
     popover_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+    /// 字幕设置面板 5 条滑块拖拽状态与坐标缓存
+    sub_slider_dragging: Option<SubSliderKind>,
+    sub_slider_bounds: [Rc<RefCell<Option<(f32, f32)>>>; 5],
+    /// 字幕设置面板下拉菜单（字体 / ASS 覆盖模式）与缓存字体列表
+    sub_open_dropdown: Option<SubDropdownKind>,
+    installed_fonts: Option<Vec<String>>,
     /// 顶栏或画面拖拽移动无边框宿主窗口：`(start_cursor_x, start_cursor_y, start_win_x, start_win_y)`
     window_drag: Option<(i32, i32, i32, i32)>,
     /// 右下角拖拽调整无边框宿主窗口：`(start_cursor_x, start_cursor_y, start_win_w, start_win_h)`
@@ -858,6 +973,24 @@ impl OverlayView {
                         }
                         should_notify = true;
                     }
+                    // A2.6 字幕滑块拖出窗口边缘兜底跟随，松手回传主程序持久化
+                    if let Some(kind) = this.sub_slider_dragging {
+                        if left_down {
+                            if let (Some((cx_px, _)), Some(rect)) =
+                                (screen_cursor, overlay_client_rect)
+                            {
+                                let win_x =
+                                    (cx_px - rect.x) as f32 / this.last_scale_factor.max(0.5);
+                                if this.update_sub_slider_from_window_x(kind, win_x) {
+                                    should_notify = true;
+                                }
+                            }
+                        } else {
+                            this.sub_slider_dragging = None;
+                            this.commit_subtitle_settings();
+                            should_notify = true;
+                        }
+                    }
 
                     // A3. 视频空白区按压：移动 >= 6px 升级为窗口拖动；直接松手则判为单击暂停或双击全屏
                     if let Some((sx, sy, wx, wy, click_count)) = this.canvas_press {
@@ -935,6 +1068,7 @@ impl OverlayView {
                         || this.canvas_press.is_some()
                         || this.vol_dragging
                         || this.scrub_dragging
+                        || this.sub_slider_dragging.is_some()
                         || this.boost_saved_speed.is_some();
                     if let Ok(mut st) = this.shared.lock() {
                         if let Some((_, ts)) = &st.toast
@@ -962,7 +1096,8 @@ impl OverlayView {
                         || this.window_resize.is_some()
                         || this.canvas_press.is_some()
                         || this.vol_dragging
-                        || this.scrub_dragging;
+                        || this.scrub_dragging
+                        || this.sub_slider_dragging.is_some();
 
                     if should_notify {
                         cx.notify();
@@ -997,6 +1132,10 @@ impl OverlayView {
             vol_wheel_last_px_at: Instant::now(),
             last_scale_factor: 1.0,
             popover_bounds: Rc::new(RefCell::new(None)),
+            sub_slider_dragging: None,
+            sub_slider_bounds: std::array::from_fn(|_| Rc::new(RefCell::new(None))),
+            sub_open_dropdown: None,
+            installed_fonts: None,
             window_drag: None,
             window_resize: None,
             canvas_press: None,
@@ -1127,11 +1266,95 @@ impl OverlayView {
             .set_offset(point(px(0.), px(0.)));
     }
 
+    fn commit_subtitle_settings(&self) {
+        if let Ok(st) = self.shared.lock() {
+            st.notify_subtitle_settings_changed();
+        }
+    }
+
+    fn update_sub_slider_from_window_x(&mut self, kind: SubSliderKind, win_x: f32) -> bool {
+        let Some((left, width)) = *self.sub_slider_bounds[kind.index()].borrow() else {
+            return false;
+        };
+        if width <= 1.0 {
+            return false;
+        }
+        let ratio = ((win_x - left) / width).clamp(0.0, 1.0);
+        let (min_v, max_v, step) = kind.bounds();
+        let raw = min_v + (max_v - min_v) * ratio;
+        let snapped = ((raw / step).round() * step).clamp(min_v, max_v).round() as u32;
+
+        let changed = if let Ok(mut st) = self.shared.lock() {
+            let preset = st.active_subtitle_preset_mut();
+            let c = match kind {
+                SubSliderKind::FontSize => {
+                    let old = preset.font_size;
+                    preset.font_size = snapped;
+                    old != snapped
+                }
+                SubSliderKind::Pos => {
+                    let old = preset.pos;
+                    preset.pos = snapped;
+                    old != snapped
+                }
+                SubSliderKind::BorderSize => {
+                    let old = preset.border_size;
+                    preset.border_size = snapped;
+                    old != snapped
+                }
+                SubSliderKind::ShadowOffset => {
+                    let old = preset.shadow_offset;
+                    preset.shadow_offset = snapped;
+                    old != snapped
+                }
+                SubSliderKind::ScalePct => {
+                    let old = preset.scale_pct;
+                    preset.scale_pct = snapped;
+                    let changed = old != snapped;
+                    if changed {
+                        st.sub_scale = (snapped as f64) / 100.0;
+                    }
+                    changed
+                }
+            };
+            st.touch_activity();
+            if c {
+                st.bump_rev();
+            }
+            c
+        } else {
+            return false;
+        };
+
+        if changed {
+            match kind {
+                SubSliderKind::FontSize => {
+                    let _ = self.mpv.set_sub_font_size(snapped);
+                }
+                SubSliderKind::Pos => {
+                    let _ = self.mpv.set_sub_pos(snapped);
+                }
+                SubSliderKind::BorderSize => {
+                    let _ = self.mpv.set_sub_border_size(snapped);
+                }
+                SubSliderKind::ShadowOffset => {
+                    let _ = self.mpv.set_sub_shadow_offset(snapped);
+                }
+                SubSliderKind::ScalePct => {
+                    let _ = self.mpv.set_sub_scale((snapped as f64) / 100.0);
+                }
+            }
+        }
+        changed
+    }
+
     fn toggle_popover(&mut self, target: PlayerPopover, cx: &mut Context<Self>) {
         let just_closed_same = matches!(
             self.popover_closed_at,
             Some((p, ts)) if p == target && ts.elapsed() < Duration::from_millis(80)
         );
+        self.sub_open_dropdown = None;
+        self.sub_slider_dragging = None;
         if self.active_popover == Some(target) || just_closed_same {
             self.active_popover = None;
             self.settings_page = PlayerSettingsPage::Root;
@@ -1252,8 +1475,8 @@ impl Render for OverlayView {
             cache_speed_bps,
             chapters,
             sub_delay_sec,
-            sub_scale,
-            protect_ass_effects,
+            subtitle_active_preset,
+            active_subtitle_style,
             toast_msg,
             should_quit,
             last_error,
@@ -1331,8 +1554,8 @@ impl Render for OverlayView {
                 st.cache_speed_bps,
                 st.chapters.clone(),
                 st.sub_delay_sec,
-                st.sub_scale,
-                st.protect_ass_effects,
+                st.subtitle_active_preset.min(1),
+                st.active_subtitle_preset().clone(),
                 toast_msg,
                 st.should_quit,
                 st.last_error.clone(),
@@ -1551,6 +1774,14 @@ impl Render for OverlayView {
                                     cx.notify();
                                 }
                                 true
+                            } else if let Some(kind) = this.sub_slider_dragging {
+                                if this.update_sub_slider_from_window_x(
+                                    kind,
+                                    f32::from(ev.position.x),
+                                ) {
+                                    cx.notify();
+                                }
+                                true
                             } else if this.scrub_dragging {
                                 let mx = f32::from(ev.position.x);
                                 let ratio =
@@ -1581,6 +1812,10 @@ impl Render for OverlayView {
                             if this.vol_dragging {
                                 this.vol_dragging = false;
                                 this.vol_drag_value = None;
+                                did_any = true;
+                            }
+                            if this.sub_slider_dragging.take().is_some() {
+                                this.commit_subtitle_settings();
                                 did_any = true;
                             }
                             if this.scrub_dragging {
@@ -2798,6 +3033,7 @@ impl Render for OverlayView {
                     PlayerPopover::Settings => match self.settings_page {
                         PlayerSettingsPage::Root => 272.0,
                         PlayerSettingsPage::Anime4k | PlayerSettingsPage::HdrAndRoutes => 328.0,
+                        PlayerSettingsPage::Subtitles => 340.0,
                         _ => 292.0,
                     },
                     PlayerPopover::Speed | PlayerPopover::Danmaku => 248.0,
@@ -3324,22 +3560,28 @@ impl Render for OverlayView {
                                 }
                             }
                             PlayerSettingsPage::Subtitles => {
-                                scroll_body = scroll_body.child(
-                                    settings_back_header("set-back-sub", "字幕设置").on_click(
-                                        cx.listener(|this, _, _, cx| {
-                                            cx.stop_propagation();
-                                            this.settings_page = PlayerSettingsPage::Root;
-                                            this.reset_popover_scroll();
-                                            this.touch_activity();
-                                            cx.notify();
-                                        }),
-                                    ),
-                                );
-                                scroll_body = append_subtitle_tuning_controls(
+                                let fonts = if matches!(
+                                    self.sub_open_dropdown,
+                                    Some(SubDropdownKind::Font)
+                                ) {
+                                    Some(
+                                        self.installed_fonts
+                                            .get_or_insert_with(|| collect_subtitle_fonts(cx))
+                                            .clone(),
+                                    )
+                                } else {
+                                    None
+                                };
+                                let sub_open_dd = self.sub_open_dropdown;
+                                let sub_bounds = self.sub_slider_bounds.clone();
+                                scroll_body = append_subtitle_settings_panel(
                                     scroll_body,
+                                    subtitle_active_preset,
+                                    &active_subtitle_style,
                                     sub_delay_sec,
-                                    sub_scale,
-                                    protect_ass_effects,
+                                    sub_open_dd,
+                                    fonts,
+                                    sub_bounds,
                                     cx,
                                 );
                             }
@@ -3434,6 +3676,8 @@ impl Render for OverlayView {
                         if this.active_popover == Some(pop) {
                             this.active_popover = None;
                             this.settings_page = PlayerSettingsPage::Root;
+                            this.sub_open_dropdown = None;
+                            this.sub_slider_dragging = None;
                             this.popover_closed_at = Some((pop, Instant::now()));
                             this.touch_activity();
                             cx.notify();
@@ -3670,176 +3914,793 @@ fn settings_back_header(id: &'static str, title: &'static str) -> Stateful<Div> 
         .child(title)
 }
 
-/// 字幕偏移 / 缩放 / ASS 特效保护微调控件组
-fn append_subtitle_tuning_controls(
-    scroll_body: Div,
-    sub_delay_sec: f64,
-    sub_scale: f64,
-    protect_ass_effects: bool,
+/// 构建单条字幕设置白色进度滑块（支持点击定位与捕获阶段丝滑拖动，禁止加 .occlude()）
+fn sub_slider_row(
+    kind: SubSliderKind,
+    label: &'static str,
+    value_text: String,
+    current_val: f32,
+    bounds_store: Rc<RefCell<Option<(f32, f32)>>>,
     cx: &mut Context<OverlayView>,
 ) -> Div {
-    scroll_body
+    let (min_v, max_v, _) = kind.bounds();
+    let ratio = ((current_val - min_v) / (max_v - min_v).max(1.0)).clamp(0.0, 1.0);
+    let fill_pct = ratio * 100.0;
+    let id_str = match kind {
+        SubSliderKind::FontSize => "sub-sl-size",
+        SubSliderKind::Pos => "sub-sl-pos",
+        SubSliderKind::BorderSize => "sub-sl-border",
+        SubSliderKind::ShadowOffset => "sub-sl-shadow",
+        SubSliderKind::ScalePct => "sub-sl-scale",
+    };
+
+    div()
+        .w_full()
+        .px_1p5()
+        .py_1()
+        .flex()
+        .flex_col()
+        .gap_1p5()
         .child(
             div()
-                .px_2()
-                .py_1()
+                .text_xs()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgba(GTV_TEXT_PRIMARY_RGBA))
+                .child(label),
+        )
+        .child(
+            div()
+                .w_full()
                 .flex()
                 .items_center()
-                .justify_between()
-                .gap_1p5()
+                .gap_3()
                 .child(
                     div()
-                        .text_xs()
-                        .text_color(rgba(GTV_TEXT_SECONDARY_RGBA))
-                        .child("偏移"),
+                        .id(id_str)
+                        .relative()
+                        .flex_1()
+                        .min_w_0()
+                        .h(px(22.))
+                        .flex()
+                        .items_center()
+                        .cursor_pointer()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                this.sub_open_dropdown = None;
+                                this.sub_slider_dragging = Some(kind);
+                                this.update_sub_slider_from_window_x(kind, f32::from(ev.position.x));
+                                cx.notify();
+                            }),
+                        )
+                        .child(
+                            canvas(
+                                move |bounds, _, _| {
+                                    *bounds_store.borrow_mut() = Some((
+                                        f32::from(bounds.origin.x),
+                                        f32::from(bounds.size.width),
+                                    ));
+                                },
+                                |_, _, _, _| {},
+                            )
+                            .absolute()
+                            .inset_0(),
+                        )
+                        .child(
+                            div()
+                                .relative()
+                                .w_full()
+                                .h(px(4.))
+                                .rounded_full()
+                                .bg(rgba(0xFFFF_FF28))
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .top_0()
+                                        .left_0()
+                                        .h_full()
+                                        .w(relative(ratio))
+                                        .rounded_full()
+                                        .bg(rgba(GTV_PILL_WHITE_RGBA)),
+                                )
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .top(px(-5.))
+                                        .left(relative(fill_pct / 100.0))
+                                        .ml(px(-7.))
+                                        .w(px(14.))
+                                        .h(px(14.))
+                                        .rounded_full()
+                                        .bg(rgba(GTV_PILL_WHITE_RGBA)),
+                                ),
+                        ),
                 )
                 .child(
                     div()
+                        .w(px(36.))
+                        .text_right()
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgba(GTV_TEXT_SECONDARY_RGBA))
+                        .child(value_text),
+                ),
+        )
+}
+
+/// 完整「字幕设置」二级面板（预设 1/2、字体、同步、大小、位置、描边、阴影偏移、缩放、粗体、ASS 覆盖模式）
+#[allow(clippy::too_many_arguments)]
+fn append_subtitle_settings_panel(
+    scroll_body: Div,
+    active_preset: u8,
+    style: &SubtitleStylePreset,
+    sub_delay_sec: f64,
+    open_dropdown: Option<SubDropdownKind>,
+    installed_fonts: Option<Vec<String>>,
+    slider_bounds: [Rc<RefCell<Option<(f32, f32)>>>; 5],
+    cx: &mut Context<OverlayView>,
+) -> Div {
+    // 1. 顶部标题行：< 返回 + 字幕设置 + 预设 1/2 分段切换 + × 关闭
+    let header = div()
+        .w_full()
+        .px_1()
+        .pb_2()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .id("set-back-sub")
+                        .w(px(28.))
+                        .h(px(28.))
+                        .rounded_full()
                         .flex()
                         .items_center()
-                        .gap_1()
-                        .child(popover_chip("sub-d-minus", "-0.5s", false).on_click(cx.listener(
-                            |this, _, _, cx| {
+                        .justify_center()
+                        .text_color(rgba(GTV_TEXT_SECONDARY_RGBA))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(rgba(0xFFFF_FF18)).text_color(rgba(GTV_TEXT_PRIMARY_RGBA)))
+                        .child(IconName::ChevronLeft)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.settings_page = PlayerSettingsPage::Root;
+                            this.sub_open_dropdown = None;
+                            this.sub_slider_dragging = None;
+                            this.reset_popover_scroll();
+                            this.touch_activity();
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(rgba(GTV_TEXT_PRIMARY_RGBA))
+                        .child("字幕设置"),
+                )
+                .child(
+                    div()
+                        .p(px(2.))
+                        .rounded_full()
+                        .bg(rgba(0x0E10_14D8))
+                        .border_1()
+                        .border_color(rgba(0xFFFF_FF1E))
+                        .flex()
+                        .items_center()
+                        .gap(px(2.))
+                        .children([0u8, 1u8].into_iter().map(|slot| {
+                            let selected = active_preset == slot;
+                            let id_s = if slot == 0 {
+                                "sub-preset-1"
+                            } else {
+                                "sub-preset-2"
+                            };
+                            let label = if slot == 0 { "1" } else { "2" };
+                            let mut btn = div()
+                                .id(id_s)
+                                .w(px(24.))
+                                .h(px(22.))
+                                .rounded_full()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .cursor_pointer()
+                                .child(label);
+                            if selected {
+                                btn = btn
+                                    .bg(rgba(0x2E33_3EFF))
+                                    .text_color(rgba(GTV_TEXT_PRIMARY_RGBA));
+                            } else {
+                                btn = btn
+                                    .text_color(rgba(GTV_TEXT_SECONDARY_RGBA))
+                                    .hover(|s| s.text_color(rgba(GTV_TEXT_PRIMARY_RGBA)));
+                            }
+                            btn.on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
-                                let next = if let Ok(mut st) = this.shared.lock() {
-                                    st.sub_delay_sec = (st.sub_delay_sec - 0.5).clamp(-30.0, 30.0);
-                                    st.touch_activity();
-                                    st.bump_rev();
-                                    st.sub_delay_sec
+                                this.sub_open_dropdown = None;
+                                let style_opt = if let Ok(mut st) = this.shared.lock() {
+                                    st.subtitle_active_preset = slot;
+                                    let active = st.active_subtitle_preset().clone();
+                                    st.sub_scale = active.scale_factor();
+                                    st.protect_ass_effects =
+                                        active.ass_override == SubAssOverride::No;
+                                    st.notify_subtitle_settings_changed();
+                                    st.set_toast(format!("已切换至字幕预设 {}", slot + 1));
+                                    Some(active)
                                 } else {
-                                    return;
+                                    None
                                 };
-                                let _ = this.mpv.set_sub_delay(next);
-                                cx.notify();
-                            },
-                        )))
-                        .child(
-                            popover_chip(
-                                "sub-d-reset",
-                                format!("{sub_delay_sec:.1}s"),
-                                sub_delay_sec.abs() < 0.01,
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                cx.stop_propagation();
-                                if let Ok(mut st) = this.shared.lock() {
-                                    st.sub_delay_sec = 0.0;
-                                    st.touch_activity();
-                                    st.bump_rev();
+                                if let Some(active) = style_opt {
+                                    let _ = this.mpv.apply_subtitle_style(&active);
                                 }
-                                let _ = this.mpv.set_sub_delay(0.0);
                                 cx.notify();
-                            })),
-                        )
-                        .child(popover_chip("sub-d-plus", "+0.5s", false).on_click(cx.listener(
-                            |this, _, _, cx| {
-                                cx.stop_propagation();
-                                let next = if let Ok(mut st) = this.shared.lock() {
-                                    st.sub_delay_sec = (st.sub_delay_sec + 0.5).clamp(-30.0, 30.0);
-                                    st.touch_activity();
-                                    st.bump_rev();
-                                    st.sub_delay_sec
-                                } else {
-                                    return;
-                                };
-                                let _ = this.mpv.set_sub_delay(next);
-                                cx.notify();
-                            },
-                        ))),
+                            }))
+                        })),
                 ),
         )
         .child(
             div()
-                .px_2()
-                .py_1()
+                .id("sub-panel-close")
+                .w(px(28.))
+                .h(px(28.))
+                .rounded_full()
+                .bg(rgba(0x2327_30D8))
+                .border_1()
+                .border_color(rgba(0xFFFF_FF1E))
                 .flex()
                 .items_center()
-                .justify_between()
-                .gap_1p5()
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(rgba(GTV_TEXT_SECONDARY_RGBA))
-                        .child("大小"),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .child(popover_chip("sub-s-minus", "−", false).on_click(cx.listener(
-                            |this, _, _, cx| {
-                                cx.stop_propagation();
-                                let next = if let Ok(mut st) = this.shared.lock() {
-                                    st.sub_scale = (st.sub_scale - 0.1).clamp(0.4, 2.5);
-                                    st.touch_activity();
-                                    st.bump_rev();
-                                    st.sub_scale
-                                } else {
-                                    return;
-                                };
-                                let _ = this.mpv.set_sub_scale(next);
-                                cx.notify();
-                            },
-                        )))
-                        .child(
-                            popover_chip(
-                                "sub-s-reset",
-                                format!("{sub_scale:.1}x"),
-                                (sub_scale - 1.0).abs() < 0.01,
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                cx.stop_propagation();
-                                if let Ok(mut st) = this.shared.lock() {
-                                    st.sub_scale = 1.0;
-                                    st.touch_activity();
-                                    st.bump_rev();
-                                }
-                                let _ = this.mpv.set_sub_scale(1.0);
-                                cx.notify();
-                            })),
-                        )
-                        .child(popover_chip("sub-s-plus", "+", false).on_click(cx.listener(
-                            |this, _, _, cx| {
-                                cx.stop_propagation();
-                                let next = if let Ok(mut st) = this.shared.lock() {
-                                    st.sub_scale = (st.sub_scale + 0.1).clamp(0.4, 2.5);
-                                    st.touch_activity();
-                                    st.bump_rev();
-                                    st.sub_scale
-                                } else {
-                                    return;
-                                };
-                                let _ = this.mpv.set_sub_scale(next);
-                                cx.notify();
-                            },
-                        ))),
-                ),
-        )
-        .child(
-            popover_option(
-                ElementId::Name("sub-ass-protect".into()),
-                "ASS 特效保护",
-                Some(if protect_ass_effects {
-                    "已开启".into()
-                } else {
-                    "覆写".into()
-                }),
-                protect_ass_effects,
+                .justify_center()
+                .text_xs()
+                .text_color(rgba(GTV_TEXT_SECONDARY_RGBA))
+                .cursor_pointer()
+                .hover(|s| s.bg(rgba(0x3237_42FF)).text_color(rgba(GTV_TEXT_PRIMARY_RGBA)))
+                .child(IconName::X)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.active_popover = None;
+                    this.settings_page = PlayerSettingsPage::Root;
+                    this.sub_open_dropdown = None;
+                    this.sub_slider_dragging = None;
+                    this.touch_activity();
+                    cx.notify();
+                })),
+        );
+
+    // 2. 字幕字体下拉框
+    let font_open = open_dropdown == Some(SubDropdownKind::Font);
+    let current_font = style.font_family.clone();
+    let mut font_wrap = div().relative().w_full().child(
+        div()
+            .id("sub-font-trigger")
+            .w_full()
+            .h(px(36.))
+            .px_3p5()
+            .rounded_full()
+            .bg(rgba(0x2327_30EB))
+            .border_1()
+            .border_color(if font_open {
+                rgba(0xF1F3_F499)
+            } else {
+                rgba(0xFFFF_FF20)
+            })
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .cursor_pointer()
+            .text_xs()
+            .text_color(rgba(GTV_TEXT_PRIMARY_RGBA))
+            .hover(|s| s.bg(rgba(0x2C31_3CFF)))
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .child(current_font.clone()),
+            )
+            .child(
+                div()
+                    .text_color(rgba(GTV_TEXT_SECONDARY_RGBA))
+                    .child(if font_open {
+                        IconName::ChevronUp
+                    } else {
+                        IconName::ChevronDown
+                    }),
             )
             .on_click(cx.listener(|this, _, _, cx| {
                 cx.stop_propagation();
-                let next = if let Ok(mut st) = this.shared.lock() {
-                    st.protect_ass_effects = !st.protect_ass_effects;
-                    st.touch_activity();
-                    st.bump_rev();
-                    st.protect_ass_effects
+                this.sub_open_dropdown = if this.sub_open_dropdown == Some(SubDropdownKind::Font) {
+                    None
                 } else {
-                    return;
+                    Some(SubDropdownKind::Font)
                 };
-                let _ = this.mpv.set_sub_ass_override(next);
+                this.touch_activity();
                 cx.notify();
             })),
+    );
+    if font_open {
+        let mut menu_list = div()
+            .id("sub-font-menu")
+            .w(px(308.))
+            .max_h(px(210.))
+            .overflow_y_scroll()
+            .p_1p5()
+            .rounded_2xl()
+            .bg(rgba(0x1B1E_26FC))
+            .border_1()
+            .border_color(rgba(0xFFFF_FF28))
+            .shadow_lg()
+            .flex()
+            .flex_col()
+            .gap_0p5()
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_scroll(|_, _, cx| cx.stop_propagation());
+
+        for (idx, font_name) in installed_fonts.unwrap_or_default().into_iter().enumerate() {
+            let selected = font_name.eq_ignore_ascii_case(&current_font);
+            let chosen = font_name.clone();
+            let mut item = div()
+                .id(ElementId::Name(format!("sub-font-opt-{idx}").into()))
+                .w_full()
+                .px_3()
+                .py_1p5()
+                .rounded_lg()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .text_xs()
+                .cursor_pointer()
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .child(font_name),
+                );
+            if selected {
+                item = item
+                    .bg(rgba(0x3237_42FF))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgba(GTV_TEXT_PRIMARY_RGBA))
+                    .child(IconName::Check);
+            } else {
+                item = item
+                    .text_color(rgba(0xE8EA_EDCC))
+                    .hover(|s| s.bg(rgba(0xFFFF_FF14)).text_color(rgba(GTV_TEXT_PRIMARY_RGBA)));
+            }
+            menu_list = menu_list.child(item.on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.sub_open_dropdown = None;
+                let _ = this.mpv.set_sub_font(&chosen);
+                if let Ok(mut st) = this.shared.lock() {
+                    st.active_subtitle_preset_mut().font_family = chosen.clone();
+                    st.notify_subtitle_settings_changed();
+                    st.touch_activity();
+                    st.bump_rev();
+                }
+                cx.notify();
+            })));
+        }
+
+        font_wrap = font_wrap.child(
+            div().absolute().left_0().bottom_0().w_0().h_0().child(
+                deferred(
+                    anchored()
+                        .anchor(Anchor::TopLeft)
+                        .offset(point(px(0.), px(6.)))
+                        .snap_to_window_with_margin(px(12.))
+                        .child(menu_list),
+                )
+                .with_priority(30),
+            ),
+        );
+    }
+
+    let font_section = div()
+        .w_full()
+        .px_1p5()
+        .py_1()
+        .flex()
+        .flex_col()
+        .gap_1p5()
+        .child(
+            div()
+                .text_xs()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgba(GTV_TEXT_PRIMARY_RGBA))
+                .child("字幕字体"),
         )
+        .child(font_wrap);
+
+    // 3. 字幕同步（−  0.0s  +）
+    let sync_section = div()
+        .w_full()
+        .px_1p5()
+        .py_1()
+        .flex()
+        .flex_col()
+        .gap_1p5()
+        .child(
+            div()
+                .text_xs()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgba(GTV_TEXT_PRIMARY_RGBA))
+                .child("字幕同步"),
+        )
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .id("sub-d-minus")
+                        .w(px(32.))
+                        .h(px(32.))
+                        .rounded_full()
+                        .bg(rgba(0x2327_30EB))
+                        .border_1()
+                        .border_color(rgba(0xFFFF_FF20))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_sm()
+                        .text_color(rgba(GTV_TEXT_PRIMARY_RGBA))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(rgba(0x3237_42FF)))
+                        .child("−")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            let next = if let Ok(mut st) = this.shared.lock() {
+                                st.sub_delay_sec =
+                                    ((st.sub_delay_sec - 0.1) * 10.0).round() / 10.0;
+                                st.sub_delay_sec = st.sub_delay_sec.clamp(-30.0, 30.0);
+                                st.touch_activity();
+                                st.bump_rev();
+                                st.sub_delay_sec
+                            } else {
+                                return;
+                            };
+                            let _ = this.mpv.set_sub_delay(next);
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    div()
+                        .id("sub-d-reset")
+                        .flex_1()
+                        .h(px(34.))
+                        .px_3p5()
+                        .rounded_full()
+                        .bg(rgba(0x1E22_2BEB))
+                        .border_1()
+                        .border_color(rgba(0xFFFF_FF20))
+                        .flex()
+                        .items_center()
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgba(GTV_TEXT_PRIMARY_RGBA))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(rgba(0x2C31_3CFF)))
+                        .child(format!("{sub_delay_sec:.1}s"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            if let Ok(mut st) = this.shared.lock() {
+                                st.sub_delay_sec = 0.0;
+                                st.touch_activity();
+                                st.bump_rev();
+                            }
+                            let _ = this.mpv.set_sub_delay(0.0);
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    div()
+                        .id("sub-d-plus")
+                        .w(px(32.))
+                        .h(px(32.))
+                        .rounded_full()
+                        .bg(rgba(0x2327_30EB))
+                        .border_1()
+                        .border_color(rgba(0xFFFF_FF20))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_sm()
+                        .text_color(rgba(GTV_TEXT_PRIMARY_RGBA))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(rgba(0x3237_42FF)))
+                        .child("+")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            let next = if let Ok(mut st) = this.shared.lock() {
+                                st.sub_delay_sec =
+                                    ((st.sub_delay_sec + 0.1) * 10.0).round() / 10.0;
+                                st.sub_delay_sec = st.sub_delay_sec.clamp(-30.0, 30.0);
+                                st.touch_activity();
+                                st.bump_rev();
+                                st.sub_delay_sec
+                            } else {
+                                return;
+                            };
+                            let _ = this.mpv.set_sub_delay(next);
+                            cx.notify();
+                        })),
+                ),
+        );
+
+    // 4. 粗体开关
+    let bold_on = style.bold;
+    let bold_row = div()
+        .id("sub-bold-toggle")
+        .w_full()
+        .px_1p5()
+        .py_1p5()
+        .flex()
+        .items_center()
+        .justify_between()
+        .cursor_pointer()
+        .child(
+            div()
+                .text_xs()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgba(GTV_TEXT_PRIMARY_RGBA))
+                .child("粗体"),
+        )
+        .child(
+            div()
+                .relative()
+                .w(px(40.))
+                .h(px(22.))
+                .rounded_full()
+                .border_1()
+                .border_color(if bold_on {
+                    rgba(GTV_PILL_WHITE_RGBA)
+                } else {
+                    rgba(0xFFFF_FF26)
+                })
+                .bg(if bold_on {
+                    rgba(GTV_PILL_WHITE_RGBA)
+                } else {
+                    rgba(0x2327_30FF)
+                })
+                .child(
+                    div()
+                        .absolute()
+                        .top(px(2.))
+                        .left(px(if bold_on { 20.0 } else { 2.0 }))
+                        .w(px(16.))
+                        .h(px(16.))
+                        .rounded_full()
+                        .bg(if bold_on {
+                            rgba(GTV_INK_DARK_RGBA)
+                        } else {
+                            rgba(GTV_PILL_WHITE_RGBA)
+                        }),
+                ),
+        )
+        .on_click(cx.listener(|this, _, _, cx| {
+            cx.stop_propagation();
+            this.sub_open_dropdown = None;
+            let next = if let Ok(mut st) = this.shared.lock() {
+                let p = st.active_subtitle_preset_mut();
+                p.bold = !p.bold;
+                let v = p.bold;
+                st.notify_subtitle_settings_changed();
+                st.touch_activity();
+                st.bump_rev();
+                v
+            } else {
+                return;
+            };
+            let _ = this.mpv.set_sub_bold(next);
+            cx.notify();
+        }));
+
+    // 5. 强制覆盖 ASS/SSA 字幕下拉框（向上展开避免被面板底部裁切，对齐参考图 3）
+    let ass_open = open_dropdown == Some(SubDropdownKind::AssOverride);
+    let cur_ass = style.ass_override;
+    let mut ass_wrap = div().relative().w_full().child(
+        div()
+            .id("sub-ass-trigger")
+            .w_full()
+            .h(px(36.))
+            .px_3p5()
+            .rounded_full()
+            .bg(rgba(0x2327_30EB))
+            .border_1()
+            .border_color(if ass_open {
+                rgba(0xF1F3_F499)
+            } else {
+                rgba(0xFFFF_FF20)
+            })
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .cursor_pointer()
+            .text_xs()
+            .text_color(rgba(GTV_TEXT_PRIMARY_RGBA))
+            .hover(|s| s.bg(rgba(0x2C31_3CFF)))
+            .child(cur_ass.display_name())
+            .child(
+                div()
+                    .text_color(rgba(GTV_TEXT_SECONDARY_RGBA))
+                    .child(if ass_open {
+                        IconName::ChevronUp
+                    } else {
+                        IconName::ChevronDown
+                    }),
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                cx.stop_propagation();
+                this.sub_open_dropdown =
+                    if this.sub_open_dropdown == Some(SubDropdownKind::AssOverride) {
+                        None
+                    } else {
+                        Some(SubDropdownKind::AssOverride)
+                    };
+                this.touch_activity();
+                cx.notify();
+            })),
+    );
+    if ass_open {
+        let mut ass_menu = div()
+            .id("sub-ass-menu")
+            .w(px(308.))
+            .p_1p5()
+            .rounded_2xl()
+            .bg(rgba(0x1B1E_26FC))
+            .border_1()
+            .border_color(rgba(0xFFFF_FF28))
+            .shadow_lg()
+            .flex()
+            .flex_col()
+            .gap_0p5()
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+
+        for &mode in SubAssOverride::ALL {
+            let selected = mode == cur_ass;
+            let mut item = div()
+                .id(ElementId::Name(format!("sub-ass-opt-{}", mode.mpv_value()).into()))
+                .w_full()
+                .px_3()
+                .py_2()
+                .rounded_xl()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .text_xs()
+                .cursor_pointer()
+                .child(mode.display_name())
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(if selected {
+                            rgba(0xE8EA_EDCC)
+                        } else {
+                            rgba(GTV_TEXT_SECONDARY_RGBA)
+                        })
+                        .child(mode.description()),
+                );
+            if selected {
+                item = item
+                    .bg(rgba(0x3237_42FF))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgba(GTV_TEXT_PRIMARY_RGBA));
+            } else {
+                item = item
+                    .text_color(rgba(0xE8EA_EDDD))
+                    .hover(|s| s.bg(rgba(0xFFFF_FF14)).text_color(rgba(GTV_TEXT_PRIMARY_RGBA)));
+            }
+            ass_menu = ass_menu.child(item.on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.sub_open_dropdown = None;
+                let _ = this.mpv.set_sub_ass_override_mode(mode);
+                if let Ok(mut st) = this.shared.lock() {
+                    st.active_subtitle_preset_mut().ass_override = mode;
+                    st.protect_ass_effects = mode == SubAssOverride::No;
+                    st.notify_subtitle_settings_changed();
+                    st.touch_activity();
+                    st.bump_rev();
+                }
+                cx.notify();
+            })));
+        }
+
+        ass_wrap = ass_wrap.child(
+            div().absolute().left_0().top_0().w_0().h_0().child(
+                deferred(
+                    anchored()
+                        .anchor(Anchor::BottomLeft)
+                        .offset(point(px(0.), px(-6.)))
+                        .snap_to_window_with_margin(px(12.))
+                        .child(ass_menu),
+                )
+                .with_priority(30),
+            ),
+        );
+    }
+
+    let ass_section = div()
+        .w_full()
+        .px_1p5()
+        .pt_1()
+        .pb_1p5()
+        .flex()
+        .flex_col()
+        .gap_1p5()
+        .child(
+            div()
+                .text_xs()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgba(GTV_TEXT_PRIMARY_RGBA))
+                .child("强制覆盖 ASS/SSA 字幕"),
+        )
+        .child(ass_wrap);
+
+    scroll_body
+        .child(header)
+        .child(font_section)
+        .child(sync_section)
+        .child(sub_slider_row(
+            SubSliderKind::FontSize,
+            "字幕大小",
+            style.font_size.to_string(),
+            style.font_size as f32,
+            slider_bounds[0].clone(),
+            cx,
+        ))
+        .child(sub_slider_row(
+            SubSliderKind::Pos,
+            "字幕位置",
+            style.pos.to_string(),
+            style.pos as f32,
+            slider_bounds[1].clone(),
+            cx,
+        ))
+        .child(sub_slider_row(
+            SubSliderKind::BorderSize,
+            "字幕描边",
+            style.border_size.to_string(),
+            style.border_size as f32,
+            slider_bounds[2].clone(),
+            cx,
+        ))
+        .child(sub_slider_row(
+            SubSliderKind::ShadowOffset,
+            "字幕阴影偏移",
+            style.shadow_offset.to_string(),
+            style.shadow_offset as f32,
+            slider_bounds[3].clone(),
+            cx,
+        ))
+        .child(sub_slider_row(
+            SubSliderKind::ScalePct,
+            "字幕缩放",
+            style.scale_label(),
+            style.scale_pct as f32,
+            slider_bounds[4].clone(),
+            cx,
+        ))
+        .child(bold_row)
+        .child(ass_section)
 }
 
 /// 弹幕开关 / 偏移 / 显示区域 / 透明度与屏蔽控件组（弹幕弹窗与设置子页共用）
@@ -4436,8 +5297,15 @@ pub async fn run_ipc_loop(
                                 st.osd_auto_hide_sec = payload.osd_auto_hide_sec;
                                 st.click_canvas_pause = payload.click_canvas_pause;
                                 st.prevent_sleep = payload.prevent_sleep;
-                                st.protect_ass_effects = payload.protect_ass_effects;
-                                st.sub_scale = payload.subtitle_scale.clamp(0.4, 2.5);
+                                st.subtitle_active_preset = payload.subtitle_active_preset.min(1);
+                                st.subtitle_presets = [
+                                    payload.subtitle_presets[0].normalized(),
+                                    payload.subtitle_presets[1].normalized(),
+                                ];
+                                let active_sub = st.active_subtitle_preset().clone();
+                                st.protect_ass_effects =
+                                    active_sub.ass_override == SubAssOverride::No;
+                                st.sub_scale = active_sub.scale_factor();
                                 st.speed = payload.default_speed.clamp(0.5, 2.5);
                                 st.trickplay = payload.trickplay.clone();
                                 st.show_trickplay = payload.show_trickplay;
@@ -4517,11 +5385,11 @@ pub async fn run_ipc_loop(
                             if let Err(e) = mpv.set_hwdec(&payload.hwdec_mode) {
                                 warn!("应用硬件解码模式失败: {e}");
                             }
-                            if let Err(e) = mpv.set_sub_ass_override(payload.protect_ass_effects) {
-                                warn!("应用 ASS 特效保护失败: {e}");
-                            }
-                            if let Err(e) = mpv.set_sub_scale(payload.subtitle_scale) {
-                                warn!("应用默认字幕字号失败: {e}");
+                            let active_sub_style = payload.subtitle_presets
+                                [(payload.subtitle_active_preset as usize).min(1)]
+                                .normalized();
+                            if let Err(e) = mpv.apply_subtitle_style(&active_sub_style) {
+                                warn!("应用字幕样式预设失败: {e}");
                             }
                             if let Err(e) = mpv.set_speed(payload.default_speed) {
                                 warn!("应用默认播放倍速失败: {e}");

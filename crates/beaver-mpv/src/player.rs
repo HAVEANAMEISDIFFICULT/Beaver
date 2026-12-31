@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, RwLock, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use beaver_core::{HdrMode, VideoBackend, VideoOutputDriver};
+use beaver_core::{HdrMode, SubAssOverride, SubtitleStylePreset, VideoBackend, VideoOutputDriver};
 use serde::Deserialize;
 use tracing::{debug, info, warn};
 
@@ -878,10 +878,64 @@ impl MpvPlayer {
         self.set_property_double("sub-scale", scale.clamp(0.4, 2.5))
     }
 
+    /// 设置字幕字体族（留空回退 `sans-serif`）
+    pub fn set_sub_font(&self, family: &str) -> Result<(), MpvError> {
+        let name = family.trim();
+        let val = if name.is_empty() { "sans-serif" } else { name };
+        self.set_property_string("sub-font", val)
+    }
+
+    /// 设置字幕字号 `[16, 100]`
+    pub fn set_sub_font_size(&self, size: u32) -> Result<(), MpvError> {
+        self.set_property_double("sub-font-size", size.clamp(16, 100) as f64)
+    }
+
+    /// 设置字幕垂直位置 `[0, 150]`（`100` 为底部默认位置）
+    pub fn set_sub_pos(&self, pos: u32) -> Result<(), MpvError> {
+        self.set_property_double("sub-pos", pos.clamp(0, 150) as f64)
+    }
+
+    /// 设置字幕描边粗细 `[0, 10]`
+    pub fn set_sub_border_size(&self, size: u32) -> Result<(), MpvError> {
+        self.set_property_double("sub-border-size", size.clamp(0, 10) as f64)
+    }
+
+    /// 设置字幕阴影偏移 `[0, 10]`
+    pub fn set_sub_shadow_offset(&self, offset: u32) -> Result<(), MpvError> {
+        self.set_property_double("sub-shadow-offset", offset.clamp(0, 10) as f64)
+    }
+
+    /// 设置字幕粗体开关
+    pub fn set_sub_bold(&self, bold: bool) -> Result<(), MpvError> {
+        self.set_property_string("sub-bold", if bold { "yes" } else { "no" })
+    }
+
+    /// 设置 `sub-ass-override` 模式（`No` / `Yes` / `Scale` / `Force` / `Strip`）
+    pub fn set_sub_ass_override_mode(&self, mode: SubAssOverride) -> Result<(), MpvError> {
+        self.set_property_string("sub-ass-override", mode.mpv_value())
+    }
+
     /// 设置 ASS 特效保护（`true` 使用 `"no"` 保留原特效，`false` 使用 `"yes"` 覆写样式）
     pub fn set_sub_ass_override(&self, protect_ass: bool) -> Result<(), MpvError> {
-        let v = if protect_ass { "no" } else { "yes" };
-        self.set_property_string("sub-ass-override", v)
+        let mode = if protect_ass {
+            SubAssOverride::No
+        } else {
+            SubAssOverride::Yes
+        };
+        self.set_sub_ass_override_mode(mode)
+    }
+
+    /// 一次性应用完整字幕样式预设
+    pub fn apply_subtitle_style(&self, style: &SubtitleStylePreset) -> Result<(), MpvError> {
+        let s = style.normalized();
+        self.set_sub_font(&s.font_family)?;
+        self.set_sub_font_size(s.font_size)?;
+        self.set_sub_pos(s.pos)?;
+        self.set_sub_border_size(s.border_size)?;
+        self.set_sub_shadow_offset(s.shadow_offset)?;
+        self.set_sub_scale(s.scale_factor())?;
+        self.set_sub_bold(s.bold)?;
+        self.set_sub_ass_override_mode(s.ass_override)
     }
 
     /// 实时切换硬件解码模式（如 `auto-safe` / `d3d11va` / `vulkan` / `no`）
@@ -1219,6 +1273,56 @@ mod tests {
             .expect("set_hdr_mode failed");
         for &mode in VideoScaleMode::ALL {
             player.set_scale_mode(mode).expect("set_scale_mode failed");
+        }
+        let custom_style = SubtitleStylePreset {
+            font_family: "Microsoft YaHei".into(),
+            font_size: 48,
+            pos: 92,
+            border_size: 4,
+            shadow_offset: 2,
+            scale_pct: 120,
+            bold: true,
+            ass_override: SubAssOverride::Force,
+        };
+        player
+            .apply_subtitle_style(&custom_style)
+            .expect("apply_subtitle_style failed");
+        assert!(
+            (player.get_property_double("sub-font-size").unwrap() - 48.0).abs() < 0.01,
+            "sub-font-size mismatch"
+        );
+        assert!(
+            (player.get_property_double("sub-pos").unwrap() - 92.0).abs() < 0.01,
+            "sub-pos mismatch"
+        );
+        assert!(
+            (player.get_property_double("sub-border-size").unwrap() - 4.0).abs() < 0.01,
+            "sub-border-size mismatch"
+        );
+        assert!(
+            (player.get_property_double("sub-shadow-offset").unwrap() - 2.0).abs() < 0.01,
+            "sub-shadow-offset mismatch"
+        );
+        assert!(
+            (player.get_property_double("sub-scale").unwrap() - 1.2).abs() < 0.01,
+            "sub-scale mismatch"
+        );
+        assert_eq!(
+            player.get_property_string("sub-bold").unwrap(),
+            "yes"
+        );
+        assert_eq!(
+            player.get_property_string("sub-ass-override").unwrap(),
+            "force"
+        );
+        for &mode in SubAssOverride::ALL {
+            player
+                .set_sub_ass_override_mode(mode)
+                .expect("set_sub_ass_override_mode failed");
+            assert_eq!(
+                player.get_property_string("sub-ass-override").unwrap(),
+                mode.mpv_value()
+            );
         }
         player
             .toggle_stats_overlay()

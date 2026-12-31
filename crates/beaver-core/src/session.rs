@@ -1,7 +1,9 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::config::{Anime4kPreset, HdrMode, SkipMarkerMode, VideoBackend, VideoOutputDriver};
+use crate::config::{
+    Anime4kPreset, HdrMode, SkipMarkerMode, SubtitleStylePreset, VideoBackend, VideoOutputDriver,
+};
 use crate::media::{ChapterInfo, ExternalSubtitleTrack, SkipSegment, TrickplayInfo};
 
 /// 播放器内选集抽屉使用的轻量剧集摘要
@@ -146,6 +148,11 @@ pub struct PlaySessionPayload {
     /// 默认字幕缩放倍率（映射自「默认字幕字号」）
     #[serde(default = "default_one_f64")]
     pub subtitle_scale: f64,
+    /// 两套字幕样式预设槽位与当前激活槽位（0 / 1）
+    #[serde(default)]
+    pub subtitle_active_preset: u8,
+    #[serde(default)]
+    pub subtitle_presets: [SubtitleStylePreset; 2],
     /// 详情页预选次字幕序号（1-based 内封字幕顺序）
     #[serde(default)]
     pub preferred_secondary_subtitle_track: Option<i64>,
@@ -275,6 +282,8 @@ impl PlaySessionPayload {
             start_fullscreen: false,
             default_speed: 1.0,
             subtitle_scale: 1.0,
+            subtitle_active_preset: 0,
+            subtitle_presets: [SubtitleStylePreset::default(), SubtitleStylePreset::default()],
             preferred_secondary_subtitle_track: None,
             preferred_secondary_subtitle_title: None,
             preferred_audio_lang: None,

@@ -7,6 +7,118 @@ use serde::{Deserialize, Serialize};
 use crate::media::MediaSourceInfo;
 use crate::server::ProxyMode;
 
+/// `libmpv` `sub-ass-override` 模式（控制是否覆盖 ASS/SSA 字幕原始样式）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SubAssOverride {
+    #[default]
+    No,
+    Yes,
+    Scale,
+    Force,
+    Strip,
+}
+
+impl SubAssOverride {
+    pub const ALL: &'static [Self] = &[
+        Self::No,
+        Self::Yes,
+        Self::Scale,
+        Self::Force,
+        Self::Strip,
+    ];
+
+    pub fn mpv_value(self) -> &'static str {
+        match self {
+            Self::No => "no",
+            Self::Yes => "yes",
+            Self::Scale => "scale",
+            Self::Force => "force",
+            Self::Strip => "strip",
+        }
+    }
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::No => "No",
+            Self::Yes => "Yes",
+            Self::Scale => "Scale",
+            Self::Force => "Force",
+            Self::Strip => "Strip",
+        }
+    }
+
+    /// 面向用户的简短模式说明
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::No => "保留原特效与样式",
+            Self::Yes => "覆盖基础样式，保留特效",
+            Self::Scale => "仅应用缩放倍率",
+            Self::Force => "强制套用全部自定义样式",
+            Self::Strip => "剥离全部 ASS 特效与样式",
+        }
+    }
+}
+
+/// 单套字幕样式预设（支持 1 / 2 两套槽位自由切换）
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SubtitleStylePreset {
+    pub font_family: String,
+    pub font_size: u32,
+    pub pos: u32,
+    pub border_size: u32,
+    pub shadow_offset: u32,
+    /// 字幕缩放百分比（如 `100` 表示 `1.0x`，范围 `40..=250`）
+    pub scale_pct: u32,
+    pub bold: bool,
+    pub ass_override: SubAssOverride,
+}
+
+impl Default for SubtitleStylePreset {
+    fn default() -> Self {
+        Self {
+            font_family: "sans-serif".to_string(),
+            font_size: 40,
+            pos: 100,
+            border_size: 3,
+            shadow_offset: 0,
+            scale_pct: 100,
+            bold: false,
+            ass_override: SubAssOverride::No,
+        }
+    }
+}
+
+impl SubtitleStylePreset {
+    /// 夹紧所有数值字段并规范化空字体名
+    pub fn normalized(&self) -> Self {
+        let family = self.font_family.trim();
+        Self {
+            font_family: if family.is_empty() {
+                "sans-serif".to_string()
+            } else {
+                family.to_string()
+            },
+            font_size: self.font_size.clamp(16, 100),
+            pos: self.pos.clamp(0, 150),
+            border_size: self.border_size.clamp(0, 10),
+            shadow_offset: self.shadow_offset.clamp(0, 10),
+            scale_pct: self.scale_pct.clamp(40, 250),
+            bold: self.bold,
+            ass_override: self.ass_override,
+        }
+    }
+
+    pub fn scale_factor(&self) -> f64 {
+        (self.scale_pct.clamp(40, 250) as f64) / 100.0
+    }
+
+    pub fn scale_label(&self) -> String {
+        format!("{:.1}x", self.scale_factor())
+    }
+}
+
 /// 媒体服务器客户端请求身份（控制 HTTP User-Agent 与 Emby/Jellyfin 客户端标识）
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -721,6 +833,8 @@ pub struct AppSettings {
     // ── 播放器 / 字幕与外调与弹幕 ────────────────────────────────
     pub protect_ass_effects: bool,
     pub subtitle_font_size: String,
+    pub subtitle_active_preset: u8,
+    pub subtitle_presets: [SubtitleStylePreset; 2],
     pub dual_subtitle: bool,
     pub online_sub_server: bool,
     pub online_sub_opensubtitles: bool,
@@ -813,6 +927,8 @@ impl Default for AppSettings {
 
             protect_ass_effects: default_true(),
             subtitle_font_size: default_subtitle_font_size(),
+            subtitle_active_preset: 0,
+            subtitle_presets: [SubtitleStylePreset::default(), SubtitleStylePreset::default()],
             dual_subtitle: false,
             online_sub_server: default_true(),
             online_sub_opensubtitles: false,
@@ -835,6 +951,22 @@ impl Default for AppSettings {
 }
 
 impl AppSettings {
+    /// 获取当前激活的字幕预设槽位索引（`0` 或 `1`）
+    pub fn active_subtitle_preset_index(&self) -> usize {
+        (self.subtitle_active_preset as usize).min(1)
+    }
+
+    /// 获取当前激活的字幕样式预设
+    pub fn active_subtitle_preset(&self) -> &SubtitleStylePreset {
+        &self.subtitle_presets[self.active_subtitle_preset_index()]
+    }
+
+    /// 可变获取当前激活的字幕样式预设
+    pub fn active_subtitle_preset_mut(&mut self) -> &mut SubtitleStylePreset {
+        let idx = self.active_subtitle_preset_index();
+        &mut self.subtitle_presets[idx]
+    }
+
     /// 获取指定服务器的扩展偏好（缺失时返回默认值）
     pub fn extra_for_server(&self, server_id: &str) -> ServerExtraPrefs {
         self.server_extra_prefs
@@ -1109,5 +1241,66 @@ mod tests {
         let json = serde_json::to_string(&s).expect("serialize");
         let back: AppSettings = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(back.request_identity, RequestIdentity::Beaver);
+    }
+
+    #[test]
+    fn subtitle_style_preset_and_ass_override_roundtrip() {
+        assert_eq!(SubAssOverride::default(), SubAssOverride::No);
+        assert_eq!(SubAssOverride::ALL.len(), 5);
+        assert_eq!(SubAssOverride::No.mpv_value(), "no");
+        assert_eq!(SubAssOverride::Yes.mpv_value(), "yes");
+        assert_eq!(SubAssOverride::Scale.mpv_value(), "scale");
+        assert_eq!(SubAssOverride::Force.mpv_value(), "force");
+        assert_eq!(SubAssOverride::Strip.mpv_value(), "strip");
+
+        let p = SubtitleStylePreset {
+            font_family: "  Microsoft YaHei  ".into(),
+            font_size: 120,
+            pos: 180,
+            border_size: 15,
+            shadow_offset: 12,
+            scale_pct: 20,
+            bold: true,
+            ass_override: SubAssOverride::Force,
+        }
+        .normalized();
+        assert_eq!(p.font_family, "Microsoft YaHei");
+        assert_eq!(p.font_size, 100);
+        assert_eq!(p.pos, 150);
+        assert_eq!(p.border_size, 10);
+        assert_eq!(p.shadow_offset, 10);
+        assert_eq!(p.scale_pct, 40);
+        assert_eq!(p.scale_label(), "0.4x");
+
+        let mut settings = AppSettings::default();
+        settings.subtitle_active_preset = 1;
+        settings.subtitle_presets[1] = SubtitleStylePreset {
+            font_family: "SimHei".into(),
+            font_size: 52,
+            pos: 92,
+            border_size: 2,
+            shadow_offset: 3,
+            scale_pct: 120,
+            bold: true,
+            ass_override: SubAssOverride::Strip,
+        };
+        let json = serde_json::to_string(&settings).expect("serialize");
+        let restored: AppSettings = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(restored.active_subtitle_preset_index(), 1);
+        assert_eq!(restored.active_subtitle_preset().font_family, "SimHei");
+        assert_eq!(restored.active_subtitle_preset().scale_label(), "1.2x");
+        assert_eq!(
+            restored.active_subtitle_preset().ass_override,
+            SubAssOverride::Strip
+        );
+
+        // 旧配置缺省字段自动补齐默认值
+        let empty: AppSettings = serde_json::from_str("{}").expect("empty");
+        assert_eq!(empty.subtitle_active_preset, 0);
+        assert_eq!(empty.active_subtitle_preset().font_size, 40);
+        assert_eq!(empty.active_subtitle_preset().pos, 100);
+        assert_eq!(empty.active_subtitle_preset().border_size, 3);
+        assert_eq!(empty.active_subtitle_preset().shadow_offset, 0);
+        assert_eq!(empty.active_subtitle_preset().scale_pct, 100);
     }
 }

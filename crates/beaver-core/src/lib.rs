@@ -9,8 +9,9 @@ pub mod session;
 pub use config::{
     Anime4kPreset, AppPlaybackPrefs, AppSettings, CastAvatarStyle, DetailTitleStyle,
     EpisodeBackdropStyle, HdrMode, RequestIdentity, SeriesClickAction, ServerExtraPrefs,
-    ServerListMode, ServerListSort, SkipMarkerMode, VideoBackend, VideoOutputDriver,
-    match_language_code, match_preferred_version, parse_default_speed, subtitle_font_scale,
+    ServerListMode, ServerListSort, SkipMarkerMode, SubAssOverride, SubtitleStylePreset,
+    VideoBackend, VideoOutputDriver, match_language_code, match_preferred_version,
+    parse_default_speed, subtitle_font_scale,
 };
 pub use media::{
     ChapterInfo, CrossServerSource, ExternalLinkInfo, ExternalSubtitleTrack, GalleryImageInfo,

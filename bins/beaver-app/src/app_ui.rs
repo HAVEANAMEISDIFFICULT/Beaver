@@ -7,9 +7,8 @@ use beaver_core::{
     Anime4kPreset, AppSettings, HdrMode, ItemQuery, MediaDetail, MediaItem, MediaKind,
     OnlineSubtitleItem, PlayEpisodeSummary, PlayRouteOption, PlaySessionPayload, PlaybackInfo,
     ProviderKind, ProxyMode, ServerConfig, ServerCredentials, ServerRoute, SeriesTree,
-    SkipMarkerMode, VideoBackend, match_language_code,
+    SkipMarkerMode, SubAssOverride, VideoBackend, match_language_code,
     match_preferred_version, mpv_conf_path, mpv_input_conf_path, mpv_logs_dir, parse_default_speed,
-    subtitle_font_scale,
 };
 use beaver_danmaku::{DandanAuth, DanmakuClient, DanmakuQuery};
 use beaver_ipc::AppToPlayer;
@@ -242,6 +241,13 @@ pub struct BeaverAppView {
     pub cache_max_mb_slider: Entity<SliderState>,
     pub cache_max_secs_slider: Entity<SliderState>,
     pub disk_cache_gb_slider: Entity<SliderState>,
+    pub sub_font_size_slider: Entity<SliderState>,
+    pub sub_pos_slider: Entity<SliderState>,
+    pub sub_border_size_slider: Entity<SliderState>,
+    pub sub_shadow_offset_slider: Entity<SliderState>,
+    pub sub_scale_slider: Entity<SliderState>,
+    pub subtitle_sliders_dirty: bool,
+    pub installed_fonts: Option<Vec<String>>,
     last_player_active: bool,
     // 双栏设置中心状态
     pub app_settings: AppSettings,
@@ -343,6 +349,42 @@ impl BeaverAppView {
                 .max(32.0)
                 .step(1.0)
                 .default_value(app_settings.player_disk_cache_gb.clamp(0, 32) as f32)
+        });
+        let init_sub = app_settings.active_subtitle_preset().normalized();
+        let sub_font_size_slider = cx.new(|_| {
+            SliderState::new()
+                .min(16.0)
+                .max(100.0)
+                .step(1.0)
+                .default_value(init_sub.font_size as f32)
+        });
+        let sub_pos_slider = cx.new(|_| {
+            SliderState::new()
+                .min(0.0)
+                .max(150.0)
+                .step(1.0)
+                .default_value(init_sub.pos as f32)
+        });
+        let sub_border_size_slider = cx.new(|_| {
+            SliderState::new()
+                .min(0.0)
+                .max(10.0)
+                .step(1.0)
+                .default_value(init_sub.border_size as f32)
+        });
+        let sub_shadow_offset_slider = cx.new(|_| {
+            SliderState::new()
+                .min(0.0)
+                .max(10.0)
+                .step(1.0)
+                .default_value(init_sub.shadow_offset as f32)
+        });
+        let sub_scale_slider = cx.new(|_| {
+            SliderState::new()
+                .min(50.0)
+                .max(250.0)
+                .step(10.0)
+                .default_value(init_sub.scale_pct.clamp(50, 250) as f32)
         });
 
         let search_input = cx.new(|cx| {
@@ -551,6 +593,66 @@ impl BeaverAppView {
                     }
                 }
             }),
+            cx.subscribe(&sub_font_size_slider, |this, _, ev: &SliderEvent, cx| match ev {
+                SliderEvent::Change(val) => {
+                    this.app_settings.active_subtitle_preset_mut().font_size =
+                        (val.end().round() as u32).clamp(16, 100);
+                    cx.notify();
+                }
+                SliderEvent::Release(val) => {
+                    this.app_settings.active_subtitle_preset_mut().font_size =
+                        (val.end().round() as u32).clamp(16, 100);
+                    this.save_app_settings(None, cx);
+                }
+            }),
+            cx.subscribe(&sub_pos_slider, |this, _, ev: &SliderEvent, cx| match ev {
+                SliderEvent::Change(val) => {
+                    this.app_settings.active_subtitle_preset_mut().pos =
+                        (val.end().round() as u32).clamp(0, 150);
+                    cx.notify();
+                }
+                SliderEvent::Release(val) => {
+                    this.app_settings.active_subtitle_preset_mut().pos =
+                        (val.end().round() as u32).clamp(0, 150);
+                    this.save_app_settings(None, cx);
+                }
+            }),
+            cx.subscribe(&sub_border_size_slider, |this, _, ev: &SliderEvent, cx| match ev {
+                SliderEvent::Change(val) => {
+                    this.app_settings.active_subtitle_preset_mut().border_size =
+                        (val.end().round() as u32).clamp(0, 10);
+                    cx.notify();
+                }
+                SliderEvent::Release(val) => {
+                    this.app_settings.active_subtitle_preset_mut().border_size =
+                        (val.end().round() as u32).clamp(0, 10);
+                    this.save_app_settings(None, cx);
+                }
+            }),
+            cx.subscribe(&sub_shadow_offset_slider, |this, _, ev: &SliderEvent, cx| match ev {
+                SliderEvent::Change(val) => {
+                    this.app_settings.active_subtitle_preset_mut().shadow_offset =
+                        (val.end().round() as u32).clamp(0, 10);
+                    cx.notify();
+                }
+                SliderEvent::Release(val) => {
+                    this.app_settings.active_subtitle_preset_mut().shadow_offset =
+                        (val.end().round() as u32).clamp(0, 10);
+                    this.save_app_settings(None, cx);
+                }
+            }),
+            cx.subscribe(&sub_scale_slider, |this, _, ev: &SliderEvent, cx| match ev {
+                SliderEvent::Change(val) => {
+                    this.app_settings.active_subtitle_preset_mut().scale_pct =
+                        (val.end().round() as u32).clamp(50, 250);
+                    cx.notify();
+                }
+                SliderEvent::Release(val) => {
+                    this.app_settings.active_subtitle_preset_mut().scale_pct =
+                        (val.end().round() as u32).clamp(50, 250);
+                    this.save_app_settings(None, cx);
+                }
+            }),
         ];
 
         let inbox = Arc::new(Mutex::new(Vec::new()));
@@ -609,6 +711,21 @@ impl BeaverAppView {
                                     this.app_settings.last_scale_mode = mode;
                                     this.save_app_settings(None, cx);
                                 }
+                            }
+                            SupervisorAction::SubtitleSettingsChanged {
+                                active_preset,
+                                presets,
+                            } => {
+                                this.app_settings.subtitle_active_preset = active_preset.min(1);
+                                this.app_settings.subtitle_presets = [
+                                    presets[0].normalized(),
+                                    presets[1].normalized(),
+                                ];
+                                let active = this.app_settings.active_subtitle_preset().clone();
+                                this.app_settings.protect_ass_effects =
+                                    active.ass_override == SubAssOverride::No;
+                                this.subtitle_sliders_dirty = true;
+                                this.save_app_settings(None, cx);
                             }
                             SupervisorAction::RequestTrickplayThumb { thumb_index } => {
                                 this.handle_trickplay_thumb_request(thumb_index);
@@ -792,6 +909,13 @@ impl BeaverAppView {
             cache_max_mb_slider,
             cache_max_secs_slider,
             disk_cache_gb_slider,
+            sub_font_size_slider,
+            sub_pos_slider,
+            sub_border_size_slider,
+            sub_shadow_offset_slider,
+            sub_scale_slider,
+            subtitle_sliders_dirty: false,
+            installed_fonts: None,
             last_player_active: false,
             settings_tab: SettingsTab::Library,
             open_setting_dropdown: None,
@@ -1153,6 +1277,7 @@ impl BeaverAppView {
                 }
                 AsyncEvent::BackupRestored { settings, message } => {
                     self.app_settings = settings;
+                    self.subtitle_sliders_dirty = true;
                     self.services
                         .http_pool
                         .set_request_identity(self.app_settings.request_identity);
@@ -2751,7 +2876,14 @@ impl BeaverAppView {
         payload.click_canvas_pause = self.app_settings.click_canvas_pause;
         payload.prevent_sleep = self.app_settings.prevent_sleep;
         payload.hwdec_mode = self.app_settings.hwdec_mode.clone();
-        payload.protect_ass_effects = self.app_settings.protect_ass_effects;
+        let active_sub = self.app_settings.active_subtitle_preset().normalized();
+        payload.protect_ass_effects = active_sub.ass_override == SubAssOverride::No;
+        payload.subtitle_scale = active_sub.scale_factor();
+        payload.subtitle_active_preset = self.app_settings.subtitle_active_preset.min(1);
+        payload.subtitle_presets = [
+            self.app_settings.subtitle_presets[0].normalized(),
+            self.app_settings.subtitle_presets[1].normalized(),
+        ];
         payload.disk_cache_mb = disk_cache_mb;
         payload.cache_max_mb = self.app_settings.player_cache_max_mb;
         payload.cache_max_secs = self.app_settings.player_cache_max_secs;
@@ -2779,7 +2911,6 @@ impl BeaverAppView {
         payload.d3d11_adapter = d3d11_adapter;
         payload.start_fullscreen = self.app_settings.start_fullscreen;
         payload.default_speed = parse_default_speed(&self.app_settings.default_speed);
-        payload.subtitle_scale = subtitle_font_scale(&self.app_settings.subtitle_font_size);
         payload.show_trickplay = self.app_settings.show_trickplay_thumbnails;
         payload.show_chapters = self.app_settings.show_chapter_markers;
         payload.initial_scale_mode = initial_scale_mode;
@@ -4524,6 +4655,68 @@ impl BeaverAppView {
         cx.notify();
     }
 
+    /// 将字幕样式 5 条滑块同步至当前激活的预设槽位
+    pub fn sync_subtitle_sliders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let p = self.app_settings.active_subtitle_preset().normalized();
+        self.sub_font_size_slider
+            .update(cx, |s, cx| s.set_value(p.font_size as f32, window, cx));
+        self.sub_pos_slider
+            .update(cx, |s, cx| s.set_value(p.pos as f32, window, cx));
+        self.sub_border_size_slider
+            .update(cx, |s, cx| s.set_value(p.border_size as f32, window, cx));
+        self.sub_shadow_offset_slider
+            .update(cx, |s, cx| s.set_value(p.shadow_offset as f32, window, cx));
+        self.sub_scale_slider
+            .update(cx, |s, cx| s.set_value(p.scale_pct.clamp(50, 250) as f32, window, cx));
+        self.subtitle_sliders_dirty = false;
+    }
+
+    /// 收集并缓存本机已安装字体（置顶 `sans-serif` 与常见中文字体）
+    pub fn ensure_installed_fonts(&mut self, cx: &App) -> Vec<String> {
+        if let Some(ref cached) = self.installed_fonts {
+            return cached.clone();
+        }
+        const PREFERRED: &[&str] = &[
+            "Microsoft YaHei UI",
+            "Microsoft YaHei",
+            "Noto Sans CJK SC",
+            "Source Han Sans SC",
+            "HarmonyOS Sans SC",
+            "MiSans",
+            "PingFang SC",
+            "Sarasa Gothic SC",
+            "SimHei",
+            "SimSun",
+            "KaiTi",
+            "Segoe UI",
+            "Arial",
+        ];
+        let raw = cx.text_system().all_font_names();
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut out: Vec<String> = Vec::with_capacity(raw.len() + 1);
+        out.push("sans-serif".to_string());
+        seen.insert("sans-serif".to_string());
+        for &pref in PREFERRED {
+            if let Some(found) = raw.iter().find(|n| n.eq_ignore_ascii_case(pref))
+                && seen.insert(found.to_ascii_lowercase())
+            {
+                out.push(found.clone());
+            }
+        }
+        let mut rest: Vec<String> = raw
+            .into_iter()
+            .filter(|n| !n.trim().is_empty() && !n.starts_with('@'))
+            .collect();
+        rest.sort_by_key(|a| a.to_ascii_lowercase());
+        for name in rest {
+            if seen.insert(name.to_ascii_lowercase()) {
+                out.push(name);
+            }
+        }
+        self.installed_fonts = Some(out.clone());
+        out
+    }
+
     pub fn fmt_sec(sec: f64) -> String {
         let total = sec.max(0.0) as u64;
         format!("{:02}:{:02}", total / 60, total % 60)
@@ -4556,6 +4749,9 @@ impl BeaverAppView {
 
 impl Render for BeaverAppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.subtitle_sliders_dirty {
+            self.sync_subtitle_sliders(window, cx);
+        }
         let now = Instant::now();
         let scrolling = self.smooth_scroll.tick(now);
         self.maybe_autoload_more_library(cx);
