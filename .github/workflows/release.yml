@@ -24,7 +24,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Resolve release metadata
         id: meta
@@ -51,7 +51,7 @@ jobs:
 
       - name: Cache libmpv-2.dll
         id: mpv-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: runtime/libmpv-2.dll
           key: libmpv-win64-lgpl-v1
@@ -69,7 +69,7 @@ jobs:
         run: .\scripts\package_portable.ps1 -Profile release -Locked -Version "${{ steps.meta.outputs.version }}"
 
       - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
           generate_release_notes: true
