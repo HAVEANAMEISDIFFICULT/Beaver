@@ -1384,8 +1384,8 @@ fn render_sync_tab(view: &mut BeaverAppView, cx: &mut Context<BeaverAppView>) ->
         settings_toggle_row(
             view,
             "sync-auto",
-            "自动 Scrobble 观影进度",
-            "播放开始、暂停与结束时自动同步至已绑定的 Trakt / Simkl / WeTrakr 账号",
+            "自动同步观影进度",
+            "播放时自动将进度同步到已绑定账号",
             view.app_settings.sync_auto_scrobble,
             |this, cx| {
                 this.app_settings.sync_auto_scrobble = !this.app_settings.sync_auto_scrobble;
