@@ -61,7 +61,7 @@ pub fn render_servers(
                 this.smooth_scroll.cancel("page:servers");
                 this.scroll_handle_for("page:servers")
                     .set_offset(point(px(0.), px(0.)));
-                if matches!(tab, SettingsTab::General | SettingsTab::PlayerCache) {
+                if matches!(tab, SettingsTab::Library | SettingsTab::PlayerCache) {
                     this.refresh_cache_stats();
                 }
                 cx.notify();
@@ -80,7 +80,7 @@ pub fn render_servers(
                 this.smooth_scroll.cancel("page:servers");
                 this.scroll_handle_for("page:servers")
                     .set_offset(point(px(0.), px(0.)));
-                if matches!(tab, SettingsTab::General | SettingsTab::PlayerCache) {
+                if matches!(tab, SettingsTab::Library | SettingsTab::PlayerCache) {
                     this.refresh_cache_stats();
                 }
                 cx.notify();
@@ -913,24 +913,6 @@ fn render_general_tab(view: &mut BeaverAppView, cx: &mut Context<BeaverAppView>)
     let data_cache_dir = default_data_cache_dir();
     let cache_dir = default_image_cache_dir();
     let player_cache_dir = view.app_settings.effective_player_cache_dir();
-    let (_, img_cache_bytes) = view.cache_stats;
-    let (_, data_cache_bytes) = view.data_cache_stats;
-
-    const TTL_OPTS: &[(u32, &str)] = &[
-        (1, "1天"),
-        (7, "7天"),
-        (14, "14天"),
-        (30, "30天"),
-        (90, "90天"),
-        (0, "永不过期"),
-    ];
-    let ttl_label = |days: u32| -> &'static str {
-        TTL_OPTS
-            .iter()
-            .find(|(d, _)| *d == days)
-            .map(|(_, l)| *l)
-            .unwrap_or("30天")
-    };
 
     const IMG_OPTS: &[(u64, &str)] = &[(256, "256 MB"), (512, "512 MB"), (1024, "1024 MB")];
     let img_label = match view.app_settings.image_cache_budget_mb {
@@ -938,40 +920,6 @@ fn render_general_tab(view: &mut BeaverAppView, cx: &mut Context<BeaverAppView>)
         1024 => "1024 MB",
         _ => "512 MB",
     };
-
-    let data_cache_usage_row = h_flex()
-        .w_full()
-        .px(px(24.))
-        .py(px(18.))
-        .gap_6()
-        .items_center()
-        .justify_between()
-        .child(row_text_block("数据缓存", format_cache_bytes(data_cache_bytes)))
-        .child(
-            settings_action_pill("data-cache-clear-btn", "清空缓存").on_click(cx.listener(
-                |this, _, _, cx| {
-                    this.clear_data_cache(cx);
-                },
-            )),
-        )
-        .into_any_element();
-
-    let img_cache_usage_row = h_flex()
-        .w_full()
-        .px(px(24.))
-        .py(px(18.))
-        .gap_6()
-        .items_center()
-        .justify_between()
-        .child(row_text_block("图片缓存", format_cache_bytes(img_cache_bytes)))
-        .child(
-            settings_action_pill("img-cache-clear-btn", "清空缓存").on_click(cx.listener(
-                |this, _, _, cx| {
-                    this.clear_image_cache(cx);
-                },
-            )),
-        )
-        .into_any_element();
 
     v_flex()
         .w_full()
@@ -1017,50 +965,6 @@ fn render_general_tab(view: &mut BeaverAppView, cx: &mut Context<BeaverAppView>)
             ),
         ]))
         .child(settings_group_card(vec![
-            settings_toggle_row(
-                view,
-                "cache-data-enabled",
-                "数据缓存",
-                "开启后在请求数据返回前先展示缓存数据",
-                view.app_settings.data_cache_enabled,
-                |this, cx| {
-                    this.app_settings.data_cache_enabled = !this.app_settings.data_cache_enabled;
-                    this.save_app_settings(None, cx);
-                },
-                cx,
-            ),
-            settings_select_row(
-                "cache-data-ttl",
-                "数据缓存过期时间",
-                "",
-                ttl_label(view.app_settings.data_cache_ttl_days),
-                TTL_OPTS,
-                view.app_settings.data_cache_ttl_days,
-                view,
-                |this, val, cx| {
-                    this.app_settings.data_cache_ttl_days = val;
-                    this.save_app_settings(Some("数据缓存过期时间已更新"), cx);
-                },
-                cx,
-            ),
-            settings_select_row(
-                "cache-img-ttl",
-                "图片缓存过期时间",
-                "",
-                ttl_label(view.app_settings.image_cache_ttl_days),
-                TTL_OPTS,
-                view.app_settings.image_cache_ttl_days,
-                view,
-                |this, val, cx| {
-                    this.app_settings.image_cache_ttl_days = val;
-                    this.save_app_settings(Some("图片缓存过期时间已更新"), cx);
-                },
-                cx,
-            ),
-            data_cache_usage_row,
-            img_cache_usage_row,
-        ]))
-        .child(settings_group_card(vec![
             settings_select_row(
                 "cache-img-budget",
                 "封面缓存上限",
@@ -1099,7 +1003,7 @@ fn render_general_tab(view: &mut BeaverAppView, cx: &mut Context<BeaverAppView>)
         .into_any_element()
 }
 
-/// 通用 → 媒体库（严格 1:1 对齐用户参考设计图两张分组卡片）
+/// 通用 → 媒体库（显示偏好与数据/图片缓存管理）
 fn render_library_tab(view: &mut BeaverAppView, cx: &mut Context<BeaverAppView>) -> AnyElement {
     let filter_expanded = view.expanded_setting_disclosure == Some("daily-filter");
     let filter_body = if filter_expanded {
@@ -1270,7 +1174,111 @@ fn render_library_tab(view: &mut BeaverAppView, cx: &mut Context<BeaverAppView>)
         ),
     ]);
 
-    v_flex().w_full().gap_5().child(card_1).child(card_2).into_any_element()
+    let (_, img_cache_bytes) = view.cache_stats;
+    let (_, data_cache_bytes) = view.data_cache_stats;
+
+    const TTL_OPTS: &[(u32, &str)] = &[
+        (1, "1天"),
+        (7, "7天"),
+        (14, "14天"),
+        (30, "30天"),
+        (90, "90天"),
+        (0, "永不过期"),
+    ];
+    let ttl_label = |days: u32| -> &'static str {
+        TTL_OPTS
+            .iter()
+            .find(|(d, _)| *d == days)
+            .map(|(_, l)| *l)
+            .unwrap_or("30天")
+    };
+
+    let data_cache_usage_row = h_flex()
+        .w_full()
+        .px(px(24.))
+        .py(px(18.))
+        .gap_6()
+        .items_center()
+        .justify_between()
+        .child(row_text_block("数据缓存", format_cache_bytes(data_cache_bytes)))
+        .child(
+            settings_action_pill("data-cache-clear-btn", "清空缓存").on_click(cx.listener(
+                |this, _, _, cx| {
+                    this.clear_data_cache(cx);
+                },
+            )),
+        )
+        .into_any_element();
+
+    let img_cache_usage_row = h_flex()
+        .w_full()
+        .px(px(24.))
+        .py(px(18.))
+        .gap_6()
+        .items_center()
+        .justify_between()
+        .child(row_text_block("图片缓存", format_cache_bytes(img_cache_bytes)))
+        .child(
+            settings_action_pill("img-cache-clear-btn", "清空缓存").on_click(cx.listener(
+                |this, _, _, cx| {
+                    this.clear_image_cache(cx);
+                },
+            )),
+        )
+        .into_any_element();
+
+    let card_3 = settings_group_card(vec![
+        settings_toggle_row(
+            view,
+            "cache-data-enabled",
+            "数据缓存",
+            "开启后在请求数据返回前先展示缓存数据",
+            view.app_settings.data_cache_enabled,
+            |this, cx| {
+                this.app_settings.data_cache_enabled = !this.app_settings.data_cache_enabled;
+                this.save_app_settings(None, cx);
+            },
+            cx,
+        ),
+        settings_select_row(
+            "cache-data-ttl",
+            "数据缓存过期时间",
+            "",
+            ttl_label(view.app_settings.data_cache_ttl_days),
+            TTL_OPTS,
+            view.app_settings.data_cache_ttl_days,
+            view,
+            |this, val, cx| {
+                this.app_settings.data_cache_ttl_days = val;
+                this.save_app_settings(Some("数据缓存过期时间已更新"), cx);
+            },
+            cx,
+        ),
+        settings_select_row(
+            "cache-img-ttl",
+            "图片缓存过期时间",
+            "",
+            ttl_label(view.app_settings.image_cache_ttl_days),
+            TTL_OPTS,
+            view.app_settings.image_cache_ttl_days,
+            view,
+            |this, val, cx| {
+                this.app_settings.image_cache_ttl_days = val;
+                this.save_app_settings(Some("图片缓存过期时间已更新"), cx);
+            },
+            cx,
+        ),
+        data_cache_usage_row,
+        img_cache_usage_row,
+    ]);
+
+    v_flex()
+        .w_full()
+        .gap_5()
+        .child(card_1)
+        .child(card_2)
+        .child(card_3)
+        .into_any_element()
 }
 
 /// 通用 → 备份与还原（PBKDF2-HMAC-SHA256 + Encrypt-then-MAC 本地与 WebDAV 加密备份）
