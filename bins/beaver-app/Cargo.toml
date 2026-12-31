@@ -1,0 +1,28 @@
+[package]
+name = "beaver-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+beaver-core.workspace = true
+beaver-danmaku.workspace = true
+beaver-ipc.workspace = true
+beaver-net.workspace = true
+beaver-provider.workspace = true
+beaver-storage.workspace = true
+beaver-sync.workspace = true
+beaver-ui-kit.workspace = true
+beaver-win32.workspace = true
+chrono.workspace = true
+gpui-kit.workspace = true
+image.workspace = true
+raw-window-handle.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+uuid.workspace = true

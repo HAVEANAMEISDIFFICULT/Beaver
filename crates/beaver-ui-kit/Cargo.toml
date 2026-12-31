@@ -1,0 +1,15 @@
+[package]
+name = "beaver-ui-kit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+beaver-core.workspace = true
+beaver-net.workspace = true
+beaver-storage.workspace = true
+gpui-kit.workspace = true
+image.workspace = true
+reqwest.workspace = true
+tokio.workspace = true
+tracing.workspace = true

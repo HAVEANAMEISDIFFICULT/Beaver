@@ -1,0 +1,11 @@
+[package]
+name = "beaver-win32"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+raw-window-handle.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+windows.workspace = true

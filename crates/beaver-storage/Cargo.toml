@@ -1,0 +1,18 @@
+[package]
+name = "beaver-storage"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+beaver-core.workspace = true
+beaver-win32.workspace = true
+chrono.workspace = true
+hex.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+uuid.workspace = true

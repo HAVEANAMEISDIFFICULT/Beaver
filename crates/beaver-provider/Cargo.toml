@@ -1,0 +1,26 @@
+[package]
+name = "beaver-provider"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+async-trait.workspace = true
+beaver-core.workspace = true
+beaver-net.workspace = true
+hex.workspace = true
+md-5.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+url.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+beaver-mpv.workspace = true
+beaver-storage.workspace = true
+beaver-ui-kit.workspace = true
+beaver-win32.workspace = true

@@ -1,0 +1,78 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (without leading v, e.g. 0.1.0)"
+        required: true
+        default: "0.1.0"
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release metadata
+        id: meta
+        run: |
+          if ($env:GITHUB_EVENT_NAME -eq "workflow_dispatch") {
+            $raw = "${{ inputs.version }}".Trim()
+          } else {
+            $raw = "$env:GITHUB_REF_NAME".Trim()
+          }
+          $ver = $raw -replace '^[vV]', ''
+          if ([string]::IsNullOrWhiteSpace($ver)) {
+            throw "Invalid release version resolved from '$raw'"
+          }
+          $tag = "v$ver"
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "Resolved release tag=$tag version=$ver"
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies and target
+        uses: Swatinem/rust-cache@v2
+
+      - name: Cache libmpv-2.dll
+        id: mpv-cache
+        uses: actions/cache@v4
+        with:
+          path: runtime/libmpv-2.dll
+          key: libmpv-win64-lgpl-v1
+
+      - name: Fetch libmpv-2.dll
+        if: steps.mpv-cache.outputs.cache-hit != 'true' || hashFiles('runtime/libmpv-2.dll') == ''
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: .\scripts\fetch_libmpv.ps1
+
+      - name: Run workspace tests
+        run: cargo test --workspace --locked
+
+      - name: Build and package portable release
+        run: .\scripts\package_portable.ps1 -Profile release -Locked -Version "${{ steps.meta.outputs.version }}"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          generate_release_notes: true
+          files: |
+            dist/Beaver-v${{ steps.meta.outputs.version }}-win64-portable.zip
+            dist/SHA256SUMS.txt

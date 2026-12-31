@@ -1,0 +1,15 @@
+[package]
+name = "beaver-net"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+beaver-core.workspace = true
+beaver-win32.workspace = true
+reqwest.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+url.workspace = true
+uuid.workspace = true

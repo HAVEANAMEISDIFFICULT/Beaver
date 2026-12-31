@@ -1,0 +1,95 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/beaver-core",
+    "crates/beaver-ipc",
+    "crates/beaver-mpv",
+    "crates/beaver-win32",
+    "crates/beaver-storage",
+    "crates/beaver-net",
+    "crates/beaver-provider",
+    "crates/beaver-danmaku",
+    "crates/beaver-sync",
+    "crates/beaver-ui-kit",
+    "bins/beaver-player",
+    "bins/beaver-app",
+    "bins/beaver-cache-cleaner",
+    "bins/beaver-crash",
+    "bins/beaver-updater",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+
+[workspace.dependencies]
+# 内部 crates
+beaver-core = { path = "crates/beaver-core" }
+beaver-ipc = { path = "crates/beaver-ipc" }
+beaver-mpv = { path = "crates/beaver-mpv" }
+beaver-win32 = { path = "crates/beaver-win32" }
+beaver-storage = { path = "crates/beaver-storage" }
+beaver-net = { path = "crates/beaver-net" }
+beaver-provider = { path = "crates/beaver-provider" }
+beaver-danmaku = { path = "crates/beaver-danmaku" }
+beaver-sync = { path = "crates/beaver-sync" }
+beaver-ui-kit = { path = "crates/beaver-ui-kit" }
+
+# GUI 套件（已从 crates.io 核对：1.2.0 内置 gpui 0.3.0 + gpui-component 1.2.0）
+gpui-kit = "1.2.0"
+
+# Windows 原生 API（与 gpui 0.3.0 保持同版本 0.62 避免重复编译）
+windows = { version = "0.62", features = [
+    "Foundation",
+    "Media",
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Gdi",
+    "Win32_Networking_WinHttp",
+    "Win32_Security_Cryptography",
+    "Win32_System_Com",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Power",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_System_WinRT",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+raw-window-handle = "0.6"
+
+# M1 存储、网络与媒体解析
+rusqlite = { version = "0.44", features = ["bundled"] }
+reqwest = { version = "0.13", default-features = false, features = [
+    "native-tls",
+    "json",
+    "gzip",
+    "brotli",
+    "socks",
+    "http2",
+] }
+async-trait = "0.1"
+chrono = { version = "0.4", features = ["serde"] }
+url = "2.5"
+regex = "1"
+sha2 = "0.11"
+hex = "0.4"
+md-5 = "0.10"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
+
+# 异步、序列化与系统工具
+tokio = { version = "1", features = ["full"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+libloading = "0.9"
+anyhow = "1"
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+uuid = { version = "1", features = ["v4"] }
+clap = { version = "4", features = ["derive"] }
