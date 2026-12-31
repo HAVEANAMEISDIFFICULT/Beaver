@@ -989,19 +989,6 @@ fn render_general_tab(view: &mut BeaverAppView, cx: &mut Context<BeaverAppView>)
                 },
                 cx,
             ),
-            settings_toggle_row(
-                view,
-                "gen-smooth-scroll",
-                "平滑滚动动效",
-                "启用基于临界阻尼弹簧曲线的丝滑滚轮与横向滚动动画",
-                view.app_settings.smooth_scroll_enabled,
-                |this, cx| {
-                    this.app_settings.smooth_scroll_enabled =
-                        !this.app_settings.smooth_scroll_enabled;
-                    this.save_app_settings(None, cx);
-                },
-                cx,
-            ),
             settings_select_row(
                 "gen-lang",
                 "界面语言",
@@ -1028,36 +1015,6 @@ fn render_general_tab(view: &mut BeaverAppView, cx: &mut Context<BeaverAppView>)
                 },
                 cx,
             ),
-            h_flex()
-                .w_full()
-                .px(px(24.))
-                .py(px(18.))
-                .gap_6()
-                .items_center()
-                .justify_between()
-                .child(row_text_block(
-                    "注册 beaver:// URL 协议",
-                    if view.url_scheme_registered {
-                        "已启用，支持从浏览器链接直接打开影片"
-                    } else {
-                        "开启后支持从浏览器链接直接唤起 Beaver 播放或查看详情"
-                    },
-                ))
-                .child(
-                    gtv_secondary_pill_btn(
-                        "gen-url-scheme",
-                        IconName::Check,
-                        if view.url_scheme_registered {
-                            "注销协议"
-                        } else {
-                            "立即注册"
-                        },
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.toggle_url_scheme_registration(cx);
-                    })),
-                )
-                .into_any_element(),
         ]))
         .child(settings_group_card(vec![
             settings_toggle_row(

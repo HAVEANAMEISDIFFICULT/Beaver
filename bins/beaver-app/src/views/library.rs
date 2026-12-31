@@ -278,9 +278,7 @@ pub fn render_library(
                             }
                             match ev.delta {
                                 ScrollDelta::Lines(lines) => {
-                                    if lines.y.abs() > 0.001
-                                        && this.app_settings.smooth_scroll_enabled
-                                    {
+                                    if lines.y.abs() > 0.001 {
                                         let px_dy =
                                             f32::from(ev.delta.pixel_delta(window.line_height()).y);
                                         this.smooth_scroll.add_delta(

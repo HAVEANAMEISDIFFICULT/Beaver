@@ -24,11 +24,9 @@ use beaver_storage::{
 };
 use beaver_sync::WebDavClient;
 use beaver_win32::{
-    BeaverDeepLink, SystemTrayIcon, TrayAction, hide_window_native,
-    is_beaver_url_scheme_registered, is_window_maximized, list_d3d11_gpu_adapters,
-    minimize_window_native, open_path_in_shell, register_beaver_url_scheme,
+    BeaverDeepLink, SystemTrayIcon, TrayAction, hide_window_native, is_window_maximized,
+    list_d3d11_gpu_adapters, minimize_window_native, open_path_in_shell,
     restore_and_focus_window, show_window_native, toggle_maximize_window_native,
-    unregister_beaver_url_scheme,
 };
 use beaver_ui_kit::{
     CANVAS_BG_RGBA, GTV_INK_DARK_RGBA, GTV_PILL_WHITE_RGBA, floating_circle_btn,
@@ -273,11 +271,10 @@ pub struct BeaverAppView {
     pub sync_accounts: Vec<SyncAccount>,
     pub sync_outbox_count: usize,
     last_sync_flush: Instant,
-    // M4 系统托盘、URL Scheme 与更新/诊断状态
+    // M4 系统托盘与更新/诊断状态
     pub main_hwnd: isize,
     tray_icon: Option<SystemTrayIcon>,
     tray_rx: Option<std::sync::mpsc::Receiver<TrayAction>>,
-    pub url_scheme_registered: bool,
     pub update_status_msg: Option<String>,
 
     // 播放器联播队列与下一集预加载缓存
@@ -494,7 +491,6 @@ impl BeaverAppView {
         } else {
             (None, None)
         };
-        let url_scheme_registered = is_beaver_url_scheme_registered();
         let route_label_input = cx.new(|cx| InputState::new(window, cx).placeholder("线路备注"));
         let route_url_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("备用地址 https://..."));
@@ -836,7 +832,6 @@ impl BeaverAppView {
             main_hwnd,
             tray_icon,
             tray_rx,
-            url_scheme_registered,
             update_status_msg: None,
             playback_queue: Vec::new(),
             playback_queue_idx: 0,
@@ -3703,27 +3698,6 @@ impl BeaverAppView {
                 self.launch_item_playback(stub, None, cx);
             }
         }
-    }
-
-    pub fn toggle_url_scheme_registration(&mut self, cx: &mut Context<Self>) {
-        if self.url_scheme_registered {
-            match unregister_beaver_url_scheme() {
-                Ok(()) => {
-                    self.url_scheme_registered = false;
-                    self.show_toast("已注销 beaver:// 协议");
-                }
-                Err(e) => self.show_toast(format!("注销协议失败: {e}")),
-            }
-        } else if let Ok(exe) = std::env::current_exe() {
-            match register_beaver_url_scheme(&exe) {
-                Ok(()) => {
-                    self.url_scheme_registered = true;
-                    self.show_toast("已注册 beaver:// 协议");
-                }
-                Err(e) => self.show_toast(format!("注册协议失败: {e}")),
-            }
-        }
-        cx.notify();
     }
 
     pub fn export_crash_diagnostic_bundle(&mut self, cx: &mut Context<Self>) {

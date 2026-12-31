@@ -650,7 +650,6 @@ impl Default for ServerExtraPrefs {
 pub struct AppSettings {
     // ── 通用 / 常规 ──────────────────────────────────────────────
     pub auto_rotate_hero: bool,
-    pub smooth_scroll_enabled: bool,
     pub ui_language: String,
     pub data_cache_enabled: bool,
     pub data_cache_ttl_days: u32,
@@ -748,7 +747,6 @@ impl Default for AppSettings {
     fn default() -> Self {
         Self {
             auto_rotate_hero: default_true(),
-            smooth_scroll_enabled: default_true(),
             ui_language: default_ui_language(),
             data_cache_enabled: default_true(),
             data_cache_ttl_days: default_cache_ttl_days(),
