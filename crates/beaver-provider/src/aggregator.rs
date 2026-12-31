@@ -545,6 +545,7 @@ mod tests {
             overview: String::new(),
             poster_url: None,
             backdrop_url: None,
+            still_url: None,
             logo_url: None,
             official_rating: None,
             genres: Vec::new(),

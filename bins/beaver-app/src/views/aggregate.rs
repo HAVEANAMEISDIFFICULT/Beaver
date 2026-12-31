@@ -765,7 +765,11 @@ fn render_resume_hrow(
         }));
 
     for (i, item) in items.iter().enumerate() {
-        let img_url = item.backdrop_url.as_deref().or(item.poster_url.as_deref());
+        let img_url = item
+            .backdrop_url
+            .as_deref()
+            .or_else(|| item.episode_still_url())
+            .or(item.poster_url.as_deref());
         let (img_path, _) = view.services.fetch_image(img_url, &item.server_id, false);
         let shimmer = if img_path.is_none() && view.services.is_image_loading(img_url) {
             Some(shimmer_phase)

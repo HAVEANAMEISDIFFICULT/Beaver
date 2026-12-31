@@ -596,3 +596,65 @@ async fn emby_strm_direct_play_toggle_and_hls_transcode_fallback() {
     assert_eq!(info_fb.active_quality, PlaybackQuality::Original);
     assert!(info_fb.media_url.contains("/Videos/notx1/stream.mkv"));
 }
+
+#[tokio::test]
+async fn emby_episodes_map_distinct_per_episode_stills_without_inheriting_series_poster() {
+    let base = spawn_router(|req| {
+        if req.starts_with("GET /Shows/s1/Seasons?") {
+            return (
+                200,
+                r#"{"Items":[{"Id":"season1","Name":"第 1 季","Type":"Season","IndexNumber":1,"ChildCount":4}],"TotalRecordCount":1}"#.into(),
+            );
+        }
+        if req.starts_with("GET /Shows/s1/Episodes?") {
+            return (
+                200,
+                r#"{"Items":[
+                    {"Id":"ep1","Name":"第一集","Type":"Episode","SeriesId":"s1","ParentIndexNumber":1,"IndexNumber":1,"ImageTags":{"Primary":"p1"},"ParentBackdropItemId":"s1","ParentBackdropImageTags":["sb"]},
+                    {"Id":"ep2","Name":"第二集","Type":"Episode","SeriesId":"s1","ParentIndexNumber":1,"IndexNumber":2,"ImageTags":{"Primary":"p2"},"ParentBackdropItemId":"s1","ParentBackdropImageTags":["sb"]},
+                    {"Id":"ep3","Name":"第三集","Type":"Episode","SeriesId":"s1","ParentIndexNumber":1,"IndexNumber":3,"ImageTags":{"Thumb":"t3"},"ParentBackdropItemId":"s1","ParentBackdropImageTags":["sb"]},
+                    {"Id":"ep4","Name":"第四集","Type":"Episode","SeriesId":"s1","ParentIndexNumber":1,"IndexNumber":4,"SeriesPrimaryImageTag":"sp","ParentBackdropItemId":"s1","ParentBackdropImageTags":["sb"]}
+                ],"TotalRecordCount":4}"#.into(),
+            );
+        }
+        (404, "{}".into())
+    })
+    .await;
+
+    let pool = HttpClientPool::new();
+    let srv = mock_server("emby-ep", "Emby Ep", ProviderKind::Emby, base.clone());
+    let emby = EmbyProvider::new(srv, base, Some("r1".into()), pool);
+    let tree = emby.get_seasons_and_episodes("s1").await.unwrap();
+    let eps = &tree.episodes_by_season[0].1;
+    assert_eq!(eps.len(), 4);
+
+    // ep1/ep2 使用各自独立的 Primary 720px 截图，同时 backdrop_url 仍指向共享整剧背景
+    let s1 = eps[0].still_url.as_deref().expect("ep1 still_url expected");
+    assert!(s1.contains("/Items/ep1/Images/Primary?maxWidth=720"), "got: {s1}");
+    assert!(s1.contains("tag=p1"), "got: {s1}");
+    assert!(
+        eps[0].backdrop_url.as_deref().unwrap().contains("/Items/s1/Images/Backdrop"),
+        "ep1 backdrop should inherit series backdrop"
+    );
+
+    let s2 = eps[1].still_url.as_deref().expect("ep2 still_url expected");
+    assert!(s2.contains("/Items/ep2/Images/Primary?maxWidth=720"), "got: {s2}");
+    assert_ne!(s1, s2);
+
+    // ep3 无 Primary 时回退自身 Thumb 720px
+    let s3 = eps[2].still_url.as_deref().expect("ep3 still_url expected");
+    assert!(s3.contains("/Items/ep3/Images/Thumb?maxWidth=720"), "got: {s3}");
+    assert!(s3.contains("tag=t3"), "got: {s3}");
+
+    // ep4 无任何自身图时 still_url / episode_still_url 必须为 None，不误用竖版整剧海报
+    assert!(eps[3].still_url.is_none());
+    assert!(eps[3].episode_still_url().is_none());
+    assert!(
+        eps[3].poster_url.as_deref().unwrap().contains("/Items/s1/Images/Primary"),
+        "poster_url keeps fallback for vertical grids"
+    );
+    assert!(
+        eps[3].backdrop_url.as_deref().unwrap().contains("/Items/s1/Images/Backdrop"),
+        "backdrop_url keeps series backdrop fallback"
+    );
+}

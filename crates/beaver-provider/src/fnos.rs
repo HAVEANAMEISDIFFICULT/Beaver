@@ -176,6 +176,25 @@ impl FnosProvider {
             .map(|p| self.resolve_url(&p));
         let backdrop_url = first_str(val, &["backdrop", "backdrop_url", "fanart"])
             .map(|p| self.resolve_url(&p));
+        let still_url = if kind == MediaKind::Episode {
+            first_str(
+                val,
+                &[
+                    "still",
+                    "still_url",
+                    "still_path",
+                    "thumb",
+                    "thumbnail",
+                    "poster",
+                    "poster_url",
+                    "cover",
+                    "img",
+                ],
+            )
+            .map(|p| self.resolve_url(&p))
+        } else {
+            None
+        };
         let logo_url = first_str(val, &["logo", "logo_url"]).map(|p| self.resolve_url(&p));
         let genres = val
             .get("genres")
@@ -201,6 +220,7 @@ impl FnosProvider {
             overview: first_str(val, &["overview", "summary", "desc"]).unwrap_or_default(),
             poster_url,
             backdrop_url,
+            still_url,
             logo_url,
             official_rating: first_str(val, &["rating_level", "official_rating", "mpaa"]),
             genres,

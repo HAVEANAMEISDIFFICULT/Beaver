@@ -4,7 +4,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use beaver_core::{
-    Anime4kPreset, AppSettings, HdrMode, ItemQuery, MediaDetail, MediaItem, MediaKind,
+    Anime4kPreset, AppSettings, EpisodeBackdropStyle, HdrMode, ItemQuery, MediaDetail, MediaItem,
+    MediaKind,
     OnlineSubtitleItem, PlayEpisodeSummary, PlayRouteOption, PlaySessionPayload, PlaybackInfo,
     PlaybackQuality, PlaybackResolveOptions, ProviderKind, ProxyMode, ServerConfig,
     ServerCredentials, ServerRoute, SeriesTree,
@@ -2046,16 +2047,29 @@ impl BeaverAppView {
             return;
         };
         // 预先触发剧照下载，与详情 API 并发就绪
-        let _ = self.services.fetch_image(
-            item.backdrop_url.as_deref().or(item.poster_url.as_deref()),
-            &item.server_id,
-            true,
-        );
+        let preload_hero_url = if item.kind == MediaKind::Episode {
+            match self.app_settings.episode_backdrop_style {
+                EpisodeBackdropStyle::PreferEpisode => item
+                    .episode_still_url()
+                    .or(item.backdrop_url.as_deref())
+                    .or(item.poster_url.as_deref()),
+                EpisodeBackdropStyle::PreferSeries => item
+                    .backdrop_url
+                    .as_deref()
+                    .or_else(|| item.episode_still_url())
+                    .or(item.poster_url.as_deref()),
+            }
+        } else {
+            item.backdrop_url.as_deref().or(item.poster_url.as_deref())
+        };
+        let _ = self
+            .services
+            .fetch_image(preload_hero_url, &item.server_id, true);
         self.detail_req_id = self.detail_req_id.wrapping_add(1);
         let req_id = self.detail_req_id;
         self.detail_loading = true;
         let iid = item.id.clone();
-        let cache_key = format!("detail:v1:{}:{}", item.server_id, item.id);
+        let cache_key = format!("detail:v2:{}:{}", item.server_id, item.id);
         let use_cache = self.app_settings.data_cache_enabled;
         let ttl_days = self.app_settings.data_cache_ttl_days;
         let data_cache = Arc::clone(&self.services.data_cache);
@@ -3841,6 +3855,7 @@ impl BeaverAppView {
                     overview: String::new(),
                     poster_url: None,
                     backdrop_url: None,
+                    still_url: None,
                     logo_url: None,
                     official_rating: None,
                     genres: Vec::new(),
@@ -3880,6 +3895,7 @@ impl BeaverAppView {
                     overview: String::new(),
                     poster_url: None,
                     backdrop_url: None,
+                    still_url: None,
                     logo_url: None,
                     official_rating: None,
                     genres: Vec::new(),

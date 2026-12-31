@@ -1440,29 +1440,61 @@ impl EmbyFamilyClient {
             "Person" => MediaKind::Person,
             _ => MediaKind::Unknown,
         };
-        let poster_url = dto
+        let own_primary_tag = dto
             .image_tags
             .as_ref()
             .and_then(|t| t.get("Primary"))
-            .map(|tag| self.primary_image_url(&dto.id, tag, 420))
-            .or_else(|| {
-                let sid = dto.series_id.as_deref()?;
-                let tag = dto.series_primary_image_tag.as_deref()?;
-                Some(self.primary_image_url(sid, tag, 420))
-            });
-        let backdrop_url = dto
+            .map(String::as_str)
+            .filter(|s| !s.is_empty());
+        let own_thumb_tag = dto
+            .image_tags
+            .as_ref()
+            .and_then(|t| t.get("Thumb"))
+            .map(String::as_str)
+            .filter(|s| !s.is_empty());
+        let own_backdrop_tag = dto
             .backdrop_image_tags
             .as_ref()
             .and_then(|tags| tags.first())
+            .map(String::as_str)
+            .filter(|s| !s.is_empty());
+
+        let is_episode = kind == MediaKind::Episode;
+        let poster_url = own_primary_tag
+            .map(|tag| {
+                // 单集 Primary 即为 16:9 横版剧照截图，使用 720px 与详情页相册缓存复用且 HiDPI 更锐利
+                let width = if is_episode { 720 } else { 420 };
+                self.primary_image_url(&dto.id, tag, width)
+            })
+            .or_else(|| {
+                let sid = dto.series_id.as_deref()?;
+                let tag = dto.series_primary_image_tag.as_deref().filter(|s| !s.is_empty())?;
+                Some(self.primary_image_url(sid, tag, 420))
+            });
+        // 单集专属 16:9 剧照仅从本集自身图像标签提取，绝不继承整剧竖版海报或共享背景
+        let still_url = if is_episode {
+            own_primary_tag
+                .map(|tag| self.primary_image_url(&dto.id, tag, 720))
+                .or_else(|| own_thumb_tag.map(|tag| self.thumb_image_url(&dto.id, tag, 720)))
+                .or_else(|| own_backdrop_tag.map(|tag| self.backdrop_image_url(&dto.id, tag, 960)))
+        } else {
+            None
+        };
+        let backdrop_url = own_backdrop_tag
             .map(|tag| self.backdrop_image_url(&dto.id, tag, 1280))
             .or_else(|| {
                 let p_id = dto.parent_backdrop_item_id.as_deref().or(dto.series_id.as_deref())?;
-                let p_tag = dto.parent_backdrop_image_tags.as_ref()?.first()?;
+                let p_tag = dto
+                    .parent_backdrop_image_tags
+                    .as_ref()?
+                    .first()
+                    .map(String::as_str)
+                    .filter(|s| !s.is_empty())?;
                 Some(self.backdrop_image_url(p_id, p_tag, 1280))
             })
             .or_else(|| {
                 let t_id = dto.parent_thumb_item_id.as_deref().or(dto.series_id.as_deref())?;
-                let t_tag = dto.parent_thumb_image_tag.as_deref()?;
+                let t_tag = dto.parent_thumb_image_tag.as_deref().filter(|s| !s.is_empty())?;
                 Some(self.thumb_image_url(t_id, t_tag, 960))
             });
         let logo_url = dto
@@ -1517,6 +1549,7 @@ impl EmbyFamilyClient {
             overview: dto.overview.unwrap_or_default(),
             poster_url,
             backdrop_url,
+            still_url,
             logo_url,
             official_rating: dto.official_rating,
             genres: dto.genres,

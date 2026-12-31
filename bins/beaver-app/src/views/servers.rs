@@ -1169,7 +1169,7 @@ fn render_library_tab(view: &mut BeaverAppView, cx: &mut Context<BeaverAppView>)
         settings_select_row(
             "lib-ep-bg",
             "单集详情页背景图",
-            "设置剧集选集卡片优先显示整剧剧照还是单集剧照",
+            "设置单集详情页顶部背景优先显示整剧剧照还是单集截图",
             view.app_settings.episode_backdrop_style.display_name(),
             EP_BG_OPTS,
             view.app_settings.episode_backdrop_style,

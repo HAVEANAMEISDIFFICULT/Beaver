@@ -106,6 +106,9 @@ pub struct MediaItem {
     pub poster_url: Option<String>,
     #[serde(default)]
     pub backdrop_url: Option<String>,
+    /// 单集专属 16:9 剧照截图（Emby/Jellyfin 单集 Primary/Thumb，不继承整剧竖版海报）
+    #[serde(default)]
+    pub still_url: Option<String>,
     /// 透明艺术 Logo 图（优先显示在通顶 Hero 左下角）
     #[serde(default)]
     pub logo_url: Option<String>,
@@ -159,6 +162,15 @@ impl MediaItem {
             (None, Some(e)) => Some(format!("E{e:02}")),
             _ => None,
         }
+    }
+
+    /// 返回单集专属 16:9 剧照 URL（优先 `still_url`，兼容旧缓存中指向本集自身路径的 `poster_url`）
+    pub fn episode_still_url(&self) -> Option<&str> {
+        self.still_url.as_deref().or_else(|| {
+            self.poster_url
+                .as_deref()
+                .filter(|u| u.contains(&format!("/Items/{}/Images/", self.id)))
+        })
     }
 }
 
@@ -572,4 +584,64 @@ pub struct TrickplayInfo {
     pub interval_ms: u32,
     pub thumbnail_count: u32,
     pub tile_url_template: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_episode(id: &str) -> MediaItem {
+        MediaItem {
+            id: id.into(),
+            server_id: "srv1".into(),
+            server_name: "测试服".into(),
+            provider_kind: ProviderKind::Emby,
+            title: "第 1 集".into(),
+            original_title: None,
+            kind: MediaKind::Episode,
+            year: None,
+            community_rating: None,
+            overview: String::new(),
+            poster_url: None,
+            backdrop_url: None,
+            still_url: None,
+            logo_url: None,
+            official_rating: None,
+            genres: Vec::new(),
+            tmdb_id: None,
+            imdb_id: None,
+            position_sec: 0.0,
+            duration_sec: 0.0,
+            played: false,
+            favorite: false,
+            resolution_tag: None,
+            series_id: Some("series1".into()),
+            series_name: None,
+            season_number: Some(1),
+            episode_number: Some(1),
+            extra_sources: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn episode_still_url_prefers_explicit_still_and_rejects_inherited_series_poster() {
+        let mut ep = sample_episode("ep1");
+        ep.still_url = Some("https://emby/Items/ep1/Images/Primary?maxWidth=720&tag=s1".into());
+        ep.poster_url = Some("https://emby/Items/ep1/Images/Primary?maxWidth=420&tag=old".into());
+        assert_eq!(
+            ep.episode_still_url(),
+            Some("https://emby/Items/ep1/Images/Primary?maxWidth=720&tag=s1")
+        );
+
+        // 无 still_url 时兼容旧缓存中指向本集自身路径的 poster_url
+        ep.still_url = None;
+        assert_eq!(
+            ep.episode_still_url(),
+            Some("https://emby/Items/ep1/Images/Primary?maxWidth=420&tag=old")
+        );
+
+        // 若 poster_url 继承自整剧 ID，则不应被当作单集剧照返回
+        ep.poster_url = Some("https://emby/Items/series1/Images/Primary?maxWidth=420&tag=sp".into());
+        assert_eq!(ep.episode_still_url(), None);
+    }
 }

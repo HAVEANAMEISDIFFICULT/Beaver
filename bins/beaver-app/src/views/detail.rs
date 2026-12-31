@@ -484,9 +484,28 @@ pub fn render_detail(
     let parallax_y = scrolled_y * 0.30;
 
     // Google TV 纯锐利全幅剧照（取消高斯模糊，提取动态环境光主色）
-    let hero_bg_url = item.backdrop_url.as_deref().or(item.poster_url.as_deref());
+    let hero_item = view.detail_data.as_ref().map(|d| &d.item).unwrap_or(item);
+    let hero_bg_url = if hero_item.kind == MediaKind::Episode {
+        match view.app_settings.episode_backdrop_style {
+            EpisodeBackdropStyle::PreferEpisode => hero_item
+                .episode_still_url()
+                .or(hero_item.backdrop_url.as_deref())
+                .or(hero_item.poster_url.as_deref()),
+            EpisodeBackdropStyle::PreferSeries => hero_item
+                .backdrop_url
+                .as_deref()
+                .or_else(|| hero_item.episode_still_url())
+                .or(hero_item.poster_url.as_deref()),
+        }
+    } else {
+        hero_item
+            .backdrop_url
+            .as_deref()
+            .or(hero_item.poster_url.as_deref())
+    };
     let (sharp_backdrop, dynamic_pal) =
-        view.services.fetch_image(hero_bg_url, &item.server_id, true);
+        view.services
+            .fetch_image(hero_bg_url, &hero_item.server_id, true);
     let shimmer_phase = view.current_shimmer_phase();
     let pal = dynamic_pal.unwrap_or_else(|| fallback_palette_for_title(&item.title));
 
@@ -1174,18 +1193,11 @@ pub fn render_detail(
             let code = ep.episode_code().unwrap_or_else(|| "EP".into());
             let dur_min = (ep.duration_sec / 60.0).round() as u32;
             let progress = ep.progress_ratio();
-            let ep_img_url = match view.app_settings.episode_backdrop_style {
-                EpisodeBackdropStyle::PreferSeries => item
-                    .backdrop_url
-                    .as_deref()
-                    .or(ep.backdrop_url.as_deref())
-                    .or(ep.poster_url.as_deref()),
-                EpisodeBackdropStyle::PreferEpisode => ep
-                    .backdrop_url
-                    .as_deref()
-                    .or(item.backdrop_url.as_deref())
-                    .or(ep.poster_url.as_deref()),
-            };
+            // 每集优先展示该集专属 16:9 剧照（Emby/Jellyfin 的单集 Primary 截图），缺失时再回退整剧剧照
+            let ep_img_url = ep
+                .episode_still_url()
+                .or(ep.backdrop_url.as_deref())
+                .or(item.backdrop_url.as_deref());
             let (ep_img, _) = view.services.fetch_image(ep_img_url, &ep.server_id, false);
             let ep_bg = if let Some(path) = ep_img {
                 div()
