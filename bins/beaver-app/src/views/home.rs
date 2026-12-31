@@ -606,24 +606,25 @@ pub fn render_home(
         .min_w_0()
         .flex_shrink_0()
         .overflow_x_hidden()
-        .px(px(40.))
         .pb(px(48.))
         .gap_7()
         .bg(rgba(CANVAS_BG_RGBA));
 
     for warn in &feed.warnings {
         rows_col = rows_col.child(
-            div()
-                .w_full()
-                .px_3()
-                .py_2()
-                .rounded_xl()
-                .bg(rgba(0xF59E_0B20))
-                .border_1()
-                .border_color(rgba(0xF59E_0B44))
-                .text_xs()
-                .text_color(rgba(0xFDE6_8AFF))
-                .child(warn.clone()),
+            div().w_full().px(px(40.)).child(
+                div()
+                    .w_full()
+                    .px_3()
+                    .py_2()
+                    .rounded_xl()
+                    .bg(rgba(0xF59E_0B20))
+                    .border_1()
+                    .border_color(rgba(0xF59E_0B44))
+                    .text_xs()
+                    .text_color(rgba(0xFDE6_8AFF))
+                    .child(warn.clone()),
+            ),
         );
     }
 
@@ -639,6 +640,7 @@ pub fn render_home(
         let mut cards_inner = h_flex()
             .flex_shrink_0()
             .items_start()
+            .px(px(40.))
             .gap(px(16.))
             .on_scroll(cx.listener(move |this, ev: &ScrollEvent, window, cx| {
                 match ev.delta {
@@ -718,6 +720,7 @@ pub fn render_home(
                 .gap_2p5()
                 .child(
                     div()
+                        .px(px(40.))
                         .text_lg()
                         .font_weight(FontWeight::BOLD)
                         .text_color(rgba(GTV_TEXT_PRIMARY_RGBA))
@@ -729,48 +732,45 @@ pub fn render_home(
                         .w_full()
                         .min_w_0()
                         .child(cards)
-                        .when(show_resume_arrows, |d| {
-                            let mut btn_l = floating_circle_btn("resume-left", 32.0)
-                                .absolute()
-                                .left(px(8.))
-                                .top(px(68.))
-                                .child(IconName::ChevronLeft)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.smooth_scroll.add_delta(
-                                        "row:resume",
-                                        &resume_left_h,
-                                        ScrollAxis::Horizontal,
-                                        580.0,
-                                        11.5,
-                                    );
-                                    cx.stop_propagation();
-                                    cx.notify();
-                                }));
-                            if resume_at_left {
-                                btn_l = btn_l.opacity(0.35);
-                            }
-
-                            let mut btn_r = floating_circle_btn("resume-right", 32.0)
-                                .absolute()
-                                .right(px(8.))
-                                .top(px(68.))
-                                .child(IconName::ChevronRight)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.smooth_scroll.add_delta(
-                                        "row:resume",
-                                        &resume_right_h,
-                                        ScrollAxis::Horizontal,
-                                        -580.0,
-                                        11.5,
-                                    );
-                                    cx.stop_propagation();
-                                    cx.notify();
-                                }));
-                            if resume_at_right {
-                                btn_r = btn_r.opacity(0.35);
-                            }
-
-                            d.child(btn_l).child(btn_r)
+                        .when(show_resume_arrows && !resume_at_left, |d| {
+                            d.child(
+                                floating_circle_btn("resume-left", 32.0)
+                                    .absolute()
+                                    .left(px(14.))
+                                    .top(px(68.))
+                                    .child(IconName::ChevronLeft)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.smooth_scroll.add_delta(
+                                            "row:resume",
+                                            &resume_left_h,
+                                            ScrollAxis::Horizontal,
+                                            580.0,
+                                            11.5,
+                                        );
+                                        cx.stop_propagation();
+                                        cx.notify();
+                                    })),
+                            )
+                        })
+                        .when(show_resume_arrows && !resume_at_right, |d| {
+                            d.child(
+                                floating_circle_btn("resume-right", 32.0)
+                                    .absolute()
+                                    .right(px(14.))
+                                    .top(px(68.))
+                                    .child(IconName::ChevronRight)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.smooth_scroll.add_delta(
+                                            "row:resume",
+                                            &resume_right_h,
+                                            ScrollAxis::Horizontal,
+                                            -580.0,
+                                            11.5,
+                                        );
+                                        cx.stop_propagation();
+                                        cx.notify();
+                                    })),
+                            )
                         }),
                 ),
         );
@@ -802,6 +802,7 @@ pub fn render_home(
         let mut cards_inner = h_flex()
             .flex_shrink_0()
             .items_start()
+            .px(px(40.))
             .gap(px(16.))
             .on_scroll(cx.listener(move |this, ev: &ScrollEvent, window, cx| {
                 match ev.delta {
@@ -877,6 +878,7 @@ pub fn render_home(
                 .gap_2p5()
                 .child(
                     div()
+                        .px(px(40.))
                         .text_lg()
                         .font_weight(FontWeight::BOLD)
                         .text_color(rgba(GTV_TEXT_PRIMARY_RGBA))
@@ -888,48 +890,45 @@ pub fn render_home(
                         .w_full()
                         .min_w_0()
                         .child(cards)
-                        .when(show_feat_arrows, |d| {
-                            let mut btn_l = floating_circle_btn("feat-left", 32.0)
-                                .absolute()
-                                .left(px(8.))
-                                .top(px(74.))
-                                .child(IconName::ChevronLeft)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.smooth_scroll.add_delta(
-                                        "row:featured",
-                                        &feat_left_h,
-                                        ScrollAxis::Horizontal,
-                                        620.0,
-                                        11.5,
-                                    );
-                                    cx.stop_propagation();
-                                    cx.notify();
-                                }));
-                            if feat_at_left {
-                                btn_l = btn_l.opacity(0.35);
-                            }
-
-                            let mut btn_r = floating_circle_btn("feat-right", 32.0)
-                                .absolute()
-                                .right(px(8.))
-                                .top(px(74.))
-                                .child(IconName::ChevronRight)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.smooth_scroll.add_delta(
-                                        "row:featured",
-                                        &feat_right_h,
-                                        ScrollAxis::Horizontal,
-                                        -620.0,
-                                        11.5,
-                                    );
-                                    cx.stop_propagation();
-                                    cx.notify();
-                                }));
-                            if feat_at_right {
-                                btn_r = btn_r.opacity(0.35);
-                            }
-
-                            d.child(btn_l).child(btn_r)
+                        .when(show_feat_arrows && !feat_at_left, |d| {
+                            d.child(
+                                floating_circle_btn("feat-left", 32.0)
+                                    .absolute()
+                                    .left(px(14.))
+                                    .top(px(74.))
+                                    .child(IconName::ChevronLeft)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.smooth_scroll.add_delta(
+                                            "row:featured",
+                                            &feat_left_h,
+                                            ScrollAxis::Horizontal,
+                                            620.0,
+                                            11.5,
+                                        );
+                                        cx.stop_propagation();
+                                        cx.notify();
+                                    })),
+                            )
+                        })
+                        .when(show_feat_arrows && !feat_at_right, |d| {
+                            d.child(
+                                floating_circle_btn("feat-right", 32.0)
+                                    .absolute()
+                                    .right(px(14.))
+                                    .top(px(74.))
+                                    .child(IconName::ChevronRight)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.smooth_scroll.add_delta(
+                                            "row:featured",
+                                            &feat_right_h,
+                                            ScrollAxis::Horizontal,
+                                            -620.0,
+                                            11.5,
+                                        );
+                                        cx.stop_propagation();
+                                        cx.notify();
+                                    })),
+                            )
                         }),
                 ),
         );
@@ -958,6 +957,7 @@ pub fn render_home(
         let mut cards_inner = h_flex()
             .flex_shrink_0()
             .items_start()
+            .px(px(40.))
             .gap(px(14.))
             .on_scroll(cx.listener(move |this, ev: &ScrollEvent, window, cx| {
                 match ev.delta {
@@ -1062,61 +1062,58 @@ pub fn render_home(
                 .min_w_0()
                 .flex_shrink_0()
                 .gap_2p5()
-                .child(header)
+                .child(div().w_full().px(px(40.)).flex().items_center().child(header))
                 .child(
                     div()
                         .relative()
                         .w_full()
                         .min_w_0()
                         .child(cards)
-                        .when(show_arrows, |d| {
-                            let mut btn_l = floating_circle_btn(
-                                ElementId::Name(format!("cat-left-{}", lib.id).into()),
-                                32.0,
+                        .when(show_arrows && !at_left, |d| {
+                            d.child(
+                                floating_circle_btn(
+                                    ElementId::Name(format!("cat-left-{}", lib.id).into()),
+                                    32.0,
+                                )
+                                .absolute()
+                                .left(px(14.))
+                                .top(px(118.))
+                                .child(IconName::ChevronLeft)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.smooth_scroll.add_delta(
+                                        &row_key_l,
+                                        &handle_l,
+                                        ScrollAxis::Horizontal,
+                                        580.0,
+                                        11.5,
+                                    );
+                                    cx.stop_propagation();
+                                    cx.notify();
+                                })),
                             )
-                            .absolute()
-                            .left(px(8.))
-                            .top(px(118.))
-                            .child(IconName::ChevronLeft)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.smooth_scroll.add_delta(
-                                    &row_key_l,
-                                    &handle_l,
-                                    ScrollAxis::Horizontal,
-                                    580.0,
-                                    11.5,
-                                );
-                                cx.stop_propagation();
-                                cx.notify();
-                            }));
-                            if at_left {
-                                btn_l = btn_l.opacity(0.35);
-                            }
-
-                            let mut btn_r = floating_circle_btn(
-                                ElementId::Name(format!("cat-right-{}", lib.id).into()),
-                                32.0,
+                        })
+                        .when(show_arrows && !at_right, |d| {
+                            d.child(
+                                floating_circle_btn(
+                                    ElementId::Name(format!("cat-right-{}", lib.id).into()),
+                                    32.0,
+                                )
+                                .absolute()
+                                .right(px(14.))
+                                .top(px(118.))
+                                .child(IconName::ChevronRight)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.smooth_scroll.add_delta(
+                                        &row_key_r,
+                                        &handle_r,
+                                        ScrollAxis::Horizontal,
+                                        -580.0,
+                                        11.5,
+                                    );
+                                    cx.stop_propagation();
+                                    cx.notify();
+                                })),
                             )
-                            .absolute()
-                            .right(px(8.))
-                            .top(px(118.))
-                            .child(IconName::ChevronRight)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.smooth_scroll.add_delta(
-                                    &row_key_r,
-                                    &handle_r,
-                                    ScrollAxis::Horizontal,
-                                    -580.0,
-                                    11.5,
-                                );
-                                cx.stop_propagation();
-                                cx.notify();
-                            }));
-                            if at_right {
-                                btn_r = btn_r.opacity(0.35);
-                            }
-
-                            d.child(btn_l).child(btn_r)
                         }),
                 ),
         );

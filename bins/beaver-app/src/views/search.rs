@@ -172,7 +172,6 @@ pub fn render_search(
         .min_w_0()
         .flex_shrink_0()
         .pt(px(82.))
-        .px(px(40.))
         .pb(px(48.))
         .gap_5()
         .on_scroll(cx.listener(move |this, ev: &ScrollEvent, window, cx| {
@@ -200,6 +199,7 @@ pub fn render_search(
         .child(
             v_flex()
                 .w_full()
+                .px(px(40.))
                 .gap_3()
                 .child(
                     div()
@@ -234,43 +234,47 @@ pub fn render_search(
 
     if view.servers.is_empty() {
         content = content.child(
-            empty_state_card(
-                "尚未连接媒体服务器",
-                "添加 Emby / Jellyfin / 飞牛影视服务器后再进行搜索。",
-            )
-            .child(
-                div().pt_3().child(
-                    gtv_primary_pill_btn("search-add-srv", IconName::Server, "添加媒体服务器")
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.open_add_server_modal(window, cx);
-                        })),
+            div().w_full().px(px(40.)).child(
+                empty_state_card(
+                    "尚未连接媒体服务器",
+                    "添加 Emby / Jellyfin / 飞牛影视服务器后再进行搜索。",
+                )
+                .child(
+                    div().pt_3().child(
+                        gtv_primary_pill_btn("search-add-srv", IconName::Server, "添加媒体服务器")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_add_server_modal(window, cx);
+                            })),
+                    ),
                 ),
             ),
         );
     } else if kw.trim().is_empty() {
         if is_aggregate {
-            content = content.child(empty_state_card(
+            content = content.child(div().w_full().px(px(40.)).child(empty_state_card(
                 "全局聚合搜索",
                 "已开启跨服聚合搜索：将并发检索所有已启用的 Emby / Jellyfin / 飞牛影视服务器（自动按 TMDB ID 合并多来源）",
-            ));
+            )));
         } else {
-            content = content.child(empty_state_card(
+            content = content.child(div().w_full().px(px(40.)).child(empty_state_card(
                 format!("在「{cur_server_name}」中搜索"),
                 "默认仅检索当前影视库；点击下方「聚合搜索」按钮可跨服并发检索所有已启用服务器，也可按类型筛选结果",
-            ));
+            )));
         }
     } else {
         for warn in &view.search_results.warnings {
             content = content.child(
-                div()
-                    .w_full()
-                    .px_3()
-                    .py_2()
-                    .rounded_xl()
-                    .bg(rgba(0xF59E_0B22))
-                    .text_xs()
-                    .text_color(rgba(0xFDE6_8AFF))
-                    .child(warn.clone()),
+                div().w_full().px(px(40.)).child(
+                    div()
+                        .w_full()
+                        .px_3()
+                        .py_2()
+                        .rounded_xl()
+                        .bg(rgba(0xF59E_0B22))
+                        .text_xs()
+                        .text_color(rgba(0xFDE6_8AFF))
+                        .child(warn.clone()),
+                ),
             );
         }
 
@@ -287,6 +291,7 @@ pub fn render_search(
                 content = content.child(
                     div()
                         .w_full()
+                        .px(px(40.))
                         .py(px(64.))
                         .flex()
                         .items_center()
@@ -294,10 +299,10 @@ pub fn render_search(
                         .child(loading_ring_spinner(28.0, 2.5, view.current_spin_phase())),
                 );
             } else {
-                content = content.child(empty_state_card(
+                content = content.child(div().w_full().px(px(40.)).child(empty_state_card(
                     "暂无匹配结果",
                     "请尝试调整关键词、切换类型筛选或检查服务器连接状态",
-                ));
+                )));
             }
         } else {
             let section_prefix = if is_aggregate {
@@ -334,6 +339,7 @@ pub fn render_search(
                     content = content.child(
                         v_flex()
                             .w_full()
+                            .px(px(40.))
                             .gap_3()
                             .child(section_header(title, Some(hint)))
                             .child(grid),
@@ -373,6 +379,7 @@ pub fn render_search(
                     content = content.child(
                         v_flex()
                             .w_full()
+                            .px(px(40.))
                             .gap_3()
                             .child(section_header(title, Some(hint)))
                             .child(grid),
@@ -420,6 +427,7 @@ pub fn render_search(
                     content = content.child(
                         v_flex()
                             .w_full()
+                            .px(px(40.))
                             .gap_3()
                             .child(section_header("其他", Some(format!("{} 项", others.len()))))
                             .child(grid),
@@ -437,18 +445,14 @@ pub fn render_search(
                     if filtered_items.is_empty() {
                         continue;
                     }
-                    let mut row = h_flex()
-                        .id(ElementId::Name(format!("sr-grp-{}", group.server_id).into()))
-                        .w_full()
-                        .min_w_0()
-                        .gap_3()
-                        .overflow_x_scroll()
-                        .restrict_scroll_to_axis()
-                        .pt(px(2.))
-                        .pb_1();
+                    let mut row_inner = h_flex()
+                        .flex_shrink_0()
+                        .items_start()
+                        .px(px(40.))
+                        .gap_3();
                     for (idx, item) in filtered_items.iter().enumerate() {
                         if item.kind == MediaKind::Person {
-                            row = row.child(render_person_card(
+                            row_inner = row_inner.child(render_person_card(
                                 view,
                                 ElementId::Name(
                                     format!("sr-{}-p-{idx}-{}", group.server_id, item.id).into(),
@@ -470,7 +474,7 @@ pub fn render_search(
                                 None
                             };
                             let item_c = (*item).clone();
-                            row = row.child(
+                            row_inner = row_inner.child(
                                 poster_card(
                                     ElementId::Name(
                                         format!("sr-{}-{idx}-{}", group.server_id, item.id).into(),
@@ -486,15 +490,27 @@ pub fn render_search(
                             );
                         }
                     }
+                    let row = div()
+                        .id(ElementId::Name(format!("sr-grp-{}", group.server_id).into()))
+                        .flex()
+                        .flex_row()
+                        .items_start()
+                        .w_full()
+                        .min_w_0()
+                        .overflow_x_scroll()
+                        .restrict_scroll_to_axis()
+                        .pt(px(2.))
+                        .pb_1()
+                        .child(row_inner);
                     content = content.child(
                         v_flex()
                             .w_full()
                             .min_w_0()
                             .gap_2p5()
-                            .child(section_header(
+                            .child(div().w_full().px(px(40.)).child(section_header(
                                 format!("{} · {}", group.server_name, group.kind.display_name()),
                                 Some(format!("{} 项", filtered_items.len())),
-                            ))
+                            )))
                             .child(row),
                     );
                 }

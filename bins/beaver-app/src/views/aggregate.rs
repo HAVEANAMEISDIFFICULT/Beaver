@@ -237,12 +237,12 @@ pub fn render_aggregate(
         .w_full()
         .min_w_0()
         .pt(px(80.))
-        .px(px(40.))
         .pb(px(48.))
         .gap_6()
         .child(
             h_flex()
                 .w_full()
+                .px(px(40.))
                 .items_center()
                 .justify_between()
                 .gap_3()
@@ -252,17 +252,19 @@ pub fn render_aggregate(
 
     for warn in &view.aggregate_feed.warnings {
         content = content.child(
-            div()
-                .w_full()
-                .px_3()
-                .py_2()
-                .rounded_xl()
-                .bg(rgba(0xF59E_0B20))
-                .border_1()
-                .border_color(rgba(0xF59E_0B44))
-                .text_xs()
-                .text_color(rgba(0xFDE6_8AFF))
-                .child(warn.clone()),
+            div().w_full().px(px(40.)).child(
+                div()
+                    .w_full()
+                    .px_3()
+                    .py_2()
+                    .rounded_xl()
+                    .bg(rgba(0xF59E_0B20))
+                    .border_1()
+                    .border_color(rgba(0xF59E_0B44))
+                    .text_xs()
+                    .text_color(rgba(0xFDE6_8AFF))
+                    .child(warn.clone()),
+            ),
         );
     }
 
@@ -291,20 +293,26 @@ pub fn render_aggregate(
                         .w_full()
                         .min_w_0()
                         .gap_2p5()
-                        .child(server_jump_header(
-                            &group.server_id,
-                            &group.server_name,
-                            group.provider_kind,
-                            cx,
-                        ))
+                        .child(
+                            div().w_full().px(px(40.)).flex().items_center().child(
+                                server_jump_header(
+                                    &group.server_id,
+                                    &group.server_name,
+                                    group.provider_kind,
+                                    cx,
+                                ),
+                            ),
+                        )
                         .child(row_el),
                 );
             }
             if sections_count == 0 {
-                content = content.child(empty_state_card(
-                    "暂无继续播放记录",
-                    "在任意服务器观看影片后，进度会按服务器汇总显示在这里。",
-                ));
+                content = content.child(
+                    div().w_full().px(px(40.)).child(empty_state_card(
+                        "暂无继续播放记录",
+                        "在任意服务器观看影片后，进度会按服务器汇总显示在这里。",
+                    )),
+                );
             }
         }
         AggregateTab::Favorites => {
@@ -332,12 +340,16 @@ pub fn render_aggregate(
                     .cloned()
                     .collect();
 
-                let mut srv_block = v_flex().w_full().min_w_0().gap_3().child(server_jump_header(
-                    &group.server_id,
-                    &group.server_name,
-                    group.provider_kind,
-                    cx,
-                ));
+                let mut srv_block = v_flex().w_full().min_w_0().gap_3().child(
+                    div().w_full().px(px(40.)).flex().items_center().child(
+                        server_jump_header(
+                            &group.server_id,
+                            &group.server_name,
+                            group.provider_kind,
+                            cx,
+                        ),
+                    ),
+                );
                 if !movies.is_empty() {
                     let row_key = format!("agg:fav:movie:{}", group.server_id);
                     let row_handle = view.scroll_handle_for(&row_key);
@@ -398,10 +410,12 @@ pub fn render_aggregate(
                 content = content.child(srv_block);
             }
             if sections_count == 0 {
-                content = content.child(empty_state_card(
-                    "暂无收藏影片",
-                    "在影片详情页点击收藏后，会按服务器及电影/剧集分类展示在这里。",
-                ));
+                content = content.child(
+                    div().w_full().px(px(40.)).child(empty_state_card(
+                        "暂无收藏影片",
+                        "在影片详情页点击收藏后，会按服务器及电影/剧集分类展示在这里。",
+                    )),
+                );
             }
         }
         AggregateTab::Libraries => {
@@ -435,10 +449,12 @@ pub fn render_aggregate(
                 );
             }
             if sections_count == 0 {
-                content = content.child(empty_state_card(
-                    "暂无可显示的媒体库",
-                    "请在右上角「显示与排序」中检查是否隐藏了对应服务器。",
-                ));
+                content = content.child(
+                    div().w_full().px(px(40.)).child(empty_state_card(
+                        "暂无可显示的媒体库",
+                        "请在右上角「显示与排序」中检查是否隐藏了对应服务器。",
+                    )),
+                );
             }
         }
     }
@@ -677,6 +693,7 @@ fn server_jump_header(
 
 fn sub_group_label(text: &'static str) -> Div {
     div()
+        .px(px(40.))
         .text_xs()
         .font_weight(FontWeight::MEDIUM)
         .text_color(rgba(GTV_TEXT_SECONDARY_RGBA))
@@ -741,6 +758,7 @@ fn render_resume_hrow(
     let mut inner = h_flex()
         .flex_shrink_0()
         .items_start()
+        .px(px(40.))
         .gap(px(16.))
         .on_scroll(cx.listener(move |this, ev: &ScrollEvent, window, cx| {
             match ev.delta {
@@ -830,6 +848,7 @@ fn render_poster_hrow(
     let mut inner = h_flex()
         .flex_shrink_0()
         .items_start()
+        .px(px(40.))
         .gap(px(16.))
         .on_scroll(cx.listener(move |this, ev: &ScrollEvent, window, cx| {
             match ev.delta {
@@ -915,6 +934,7 @@ fn render_library_hrow(
     let mut inner = h_flex()
         .flex_shrink_0()
         .items_start()
+        .px(px(40.))
         .gap(px(16.))
         .on_scroll(cx.listener(move |this, ev: &ScrollEvent, window, cx| {
             match ev.delta {
@@ -1073,14 +1093,17 @@ fn wrap_hrow_with_arrows(
         .w_full()
         .min_w_0()
         .child(scroller)
-        .when(show_arrows, |d| {
-            let mut btn_l = floating_circle_btn(
-                ElementId::Name(format!("larr-{row_key}").into()),
-                32.0,
-            )
-            .child(IconName::ChevronLeft);
-            if !at_left {
-                btn_l = btn_l.on_click(cx.listener(move |this, _, _, cx| {
+        .when(show_arrows && !at_left, |d| {
+            d.child(
+                floating_circle_btn(
+                    ElementId::Name(format!("larr-{row_key}").into()),
+                    32.0,
+                )
+                .absolute()
+                .left(px(14.))
+                .top(px(arrow_top_px))
+                .child(IconName::ChevronLeft)
+                .on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
                     this.smooth_scroll.add_delta(
                         &rk_left,
@@ -1090,18 +1113,20 @@ fn wrap_hrow_with_arrows(
                         11.5,
                     );
                     cx.notify();
-                }));
-            } else {
-                btn_l = btn_l.opacity(0.3);
-            }
-
-            let mut btn_r = floating_circle_btn(
-                ElementId::Name(format!("rarr-{row_key}").into()),
-                32.0,
+                })),
             )
-            .child(IconName::ChevronRight);
-            if !at_right {
-                btn_r = btn_r.on_click(cx.listener(move |this, _, _, cx| {
+        })
+        .when(show_arrows && !at_right, |d| {
+            d.child(
+                floating_circle_btn(
+                    ElementId::Name(format!("rarr-{row_key}").into()),
+                    32.0,
+                )
+                .absolute()
+                .right(px(14.))
+                .top(px(arrow_top_px))
+                .child(IconName::ChevronRight)
+                .on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
                     this.smooth_scroll.add_delta(
                         &rk_right,
@@ -1111,24 +1136,7 @@ fn wrap_hrow_with_arrows(
                         11.5,
                     );
                     cx.notify();
-                }));
-            } else {
-                btn_r = btn_r.opacity(0.3);
-            }
-
-            d.child(
-                div()
-                    .absolute()
-                    .left(px(-14.))
-                    .top(px(arrow_top_px))
-                    .child(btn_l),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .right(px(-14.))
-                    .top(px(arrow_top_px))
-                    .child(btn_r),
+                })),
             )
         })
         .into_any_element()

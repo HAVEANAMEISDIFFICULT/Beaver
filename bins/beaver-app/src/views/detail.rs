@@ -1119,7 +1119,6 @@ pub fn render_detail(
     let mut body = v_flex()
         .w_full()
         .min_w_0()
-        .px(px(48.))
         .pt(px(8.))
         .pb(px(64.))
         .gap_8()
@@ -1132,7 +1131,7 @@ pub fn render_detail(
         let active_season = view
             .selected_season_num
             .unwrap_or(tree.seasons[0].season_number);
-        let mut season_tabs = h_flex().gap_2().flex_wrap();
+        let mut season_tabs = h_flex().px(px(48.)).gap_2().flex_wrap();
         for s in &tree.seasons {
             let snum = s.season_number;
             season_tabs = season_tabs.child(
@@ -1165,6 +1164,7 @@ pub fn render_detail(
         let mut ep_inner = h_flex()
             .flex_shrink_0()
             .items_start()
+            .px(px(48.))
             .gap(px(16.))
             .on_scroll(cx.listener(move |this, ev: &ScrollEvent, window, cx| {
                 match ev.delta {
@@ -1378,7 +1378,12 @@ pub fn render_detail(
                 .w_full()
                 .min_w_0()
                 .gap_3()
-                .child(section_header("剧集", Some(format!("共 {} 集", eps.len()))))
+                .child(
+                    div()
+                        .w_full()
+                        .px(px(48.))
+                        .child(section_header("剧集", Some(format!("共 {} 集", eps.len())))),
+                )
                 .child(season_tabs)
                 .child(
                     div()
@@ -1400,48 +1405,45 @@ pub fn render_detail(
                                 .pb(px(4.))
                                 .child(ep_inner),
                         )
-                        .when(show_ep_arrows, |d| {
-                            let mut btn_l = floating_circle_btn("ep-left", 34.0)
-                                .absolute()
-                                .left(px(8.))
-                                .top(px(70.))
-                                .child(IconName::ChevronLeft)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.smooth_scroll.add_delta(
-                                        "row:detail-episodes",
-                                        &ep_left_h,
-                                        ScrollAxis::Horizontal,
-                                        580.0,
-                                        11.5,
-                                    );
-                                    cx.stop_propagation();
-                                    cx.notify();
-                                }));
-                            if ep_at_left {
-                                btn_l = btn_l.opacity(0.35);
-                            }
-
-                            let mut btn_r = floating_circle_btn("ep-right", 34.0)
-                                .absolute()
-                                .right(px(8.))
-                                .top(px(70.))
-                                .child(IconName::ChevronRight)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.smooth_scroll.add_delta(
-                                        "row:detail-episodes",
-                                        &ep_right_h,
-                                        ScrollAxis::Horizontal,
-                                        -580.0,
-                                        11.5,
-                                    );
-                                    cx.stop_propagation();
-                                    cx.notify();
-                                }));
-                            if ep_at_right {
-                                btn_r = btn_r.opacity(0.35);
-                            }
-
-                            d.child(btn_l).child(btn_r)
+                        .when(show_ep_arrows && !ep_at_left, |d| {
+                            d.child(
+                                floating_circle_btn("ep-left", 34.0)
+                                    .absolute()
+                                    .left(px(14.))
+                                    .top(px(70.))
+                                    .child(IconName::ChevronLeft)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.smooth_scroll.add_delta(
+                                            "row:detail-episodes",
+                                            &ep_left_h,
+                                            ScrollAxis::Horizontal,
+                                            580.0,
+                                            11.5,
+                                        );
+                                        cx.stop_propagation();
+                                        cx.notify();
+                                    })),
+                            )
+                        })
+                        .when(show_ep_arrows && !ep_at_right, |d| {
+                            d.child(
+                                floating_circle_btn("ep-right", 34.0)
+                                    .absolute()
+                                    .right(px(14.))
+                                    .top(px(70.))
+                                    .child(IconName::ChevronRight)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.smooth_scroll.add_delta(
+                                            "row:detail-episodes",
+                                            &ep_right_h,
+                                            ScrollAxis::Horizontal,
+                                            -580.0,
+                                            11.5,
+                                        );
+                                        cx.stop_propagation();
+                                        cx.notify();
+                                    })),
+                            )
                         }),
                 ),
         );
@@ -1461,6 +1463,7 @@ pub fn render_detail(
         let mut cast_inner = h_flex()
             .flex_shrink_0()
             .items_start()
+            .px(px(48.))
             .gap(px(18.))
             .on_scroll(cx.listener(move |this, ev: &ScrollEvent, window, cx| {
                 match ev.delta {
@@ -1615,7 +1618,7 @@ pub fn render_detail(
                 .w_full()
                 .min_w_0()
                 .gap_3()
-                .child(section_header("演职员", None))
+                .child(div().w_full().px(px(48.)).child(section_header("演职员", None)))
                 .child(
                     div()
                         .relative()
@@ -1635,48 +1638,45 @@ pub fn render_detail(
                                 .py(px(2.))
                                 .child(cast_inner),
                         )
-                        .when(show_cast_arrows, |d| {
-                            let mut btn_l = floating_circle_btn("cast-left", 32.0)
-                                .absolute()
-                                .left(px(4.))
-                                .top(px(20.))
-                                .child(IconName::ChevronLeft)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.smooth_scroll.add_delta(
-                                        "row:detail-cast",
-                                        &cast_left_h,
-                                        ScrollAxis::Horizontal,
-                                        440.0,
-                                        11.5,
-                                    );
-                                    cx.stop_propagation();
-                                    cx.notify();
-                                }));
-                            if cast_at_left {
-                                btn_l = btn_l.opacity(0.35);
-                            }
-
-                            let mut btn_r = floating_circle_btn("cast-right", 32.0)
-                                .absolute()
-                                .right(px(4.))
-                                .top(px(20.))
-                                .child(IconName::ChevronRight)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.smooth_scroll.add_delta(
-                                        "row:detail-cast",
-                                        &cast_right_h,
-                                        ScrollAxis::Horizontal,
-                                        -440.0,
-                                        11.5,
-                                    );
-                                    cx.stop_propagation();
-                                    cx.notify();
-                                }));
-                            if cast_at_right {
-                                btn_r = btn_r.opacity(0.35);
-                            }
-
-                            d.child(btn_l).child(btn_r)
+                        .when(show_cast_arrows && !cast_at_left, |d| {
+                            d.child(
+                                floating_circle_btn("cast-left", 32.0)
+                                    .absolute()
+                                    .left(px(14.))
+                                    .top(px(20.))
+                                    .child(IconName::ChevronLeft)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.smooth_scroll.add_delta(
+                                            "row:detail-cast",
+                                            &cast_left_h,
+                                            ScrollAxis::Horizontal,
+                                            440.0,
+                                            11.5,
+                                        );
+                                        cx.stop_propagation();
+                                        cx.notify();
+                                    })),
+                            )
+                        })
+                        .when(show_cast_arrows && !cast_at_right, |d| {
+                            d.child(
+                                floating_circle_btn("cast-right", 32.0)
+                                    .absolute()
+                                    .right(px(14.))
+                                    .top(px(20.))
+                                    .child(IconName::ChevronRight)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.smooth_scroll.add_delta(
+                                            "row:detail-cast",
+                                            &cast_right_h,
+                                            ScrollAxis::Horizontal,
+                                            -440.0,
+                                            11.5,
+                                        );
+                                        cx.stop_propagation();
+                                        cx.notify();
+                                    })),
+                            )
                         }),
                 ),
         );
@@ -1696,6 +1696,7 @@ pub fn render_detail(
         let mut ch_inner = h_flex()
             .flex_shrink_0()
             .items_start()
+            .px(px(48.))
             .gap(px(16.))
             .on_scroll(cx.listener(move |this, ev: &ScrollEvent, window, cx| {
                 match ev.delta {
@@ -1806,7 +1807,7 @@ pub fn render_detail(
                 .w_full()
                 .min_w_0()
                 .gap_3()
-                .child(section_header("章节", None))
+                .child(div().w_full().px(px(48.)).child(section_header("章节", None)))
                 .child(
                     div()
                         .relative()
@@ -1826,48 +1827,45 @@ pub fn render_detail(
                                 .py(px(2.))
                                 .child(ch_inner),
                         )
-                        .when(show_ch_arrows, |d| {
-                            let mut btn_l = floating_circle_btn("ch-left", 32.0)
-                                .absolute()
-                                .left(px(4.))
-                                .top(px(47.))
-                                .child(IconName::ChevronLeft)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.smooth_scroll.add_delta(
-                                        "row:detail-chapters",
-                                        &ch_left_h,
-                                        ScrollAxis::Horizontal,
-                                        480.0,
-                                        11.5,
-                                    );
-                                    cx.stop_propagation();
-                                    cx.notify();
-                                }));
-                            if ch_at_left {
-                                btn_l = btn_l.opacity(0.35);
-                            }
-
-                            let mut btn_r = floating_circle_btn("ch-right", 32.0)
-                                .absolute()
-                                .right(px(4.))
-                                .top(px(47.))
-                                .child(IconName::ChevronRight)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.smooth_scroll.add_delta(
-                                        "row:detail-chapters",
-                                        &ch_right_h,
-                                        ScrollAxis::Horizontal,
-                                        -480.0,
-                                        11.5,
-                                    );
-                                    cx.stop_propagation();
-                                    cx.notify();
-                                }));
-                            if ch_at_right {
-                                btn_r = btn_r.opacity(0.35);
-                            }
-
-                            d.child(btn_l).child(btn_r)
+                        .when(show_ch_arrows && !ch_at_left, |d| {
+                            d.child(
+                                floating_circle_btn("ch-left", 32.0)
+                                    .absolute()
+                                    .left(px(14.))
+                                    .top(px(47.))
+                                    .child(IconName::ChevronLeft)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.smooth_scroll.add_delta(
+                                            "row:detail-chapters",
+                                            &ch_left_h,
+                                            ScrollAxis::Horizontal,
+                                            480.0,
+                                            11.5,
+                                        );
+                                        cx.stop_propagation();
+                                        cx.notify();
+                                    })),
+                            )
+                        })
+                        .when(show_ch_arrows && !ch_at_right, |d| {
+                            d.child(
+                                floating_circle_btn("ch-right", 32.0)
+                                    .absolute()
+                                    .right(px(14.))
+                                    .top(px(47.))
+                                    .child(IconName::ChevronRight)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.smooth_scroll.add_delta(
+                                            "row:detail-chapters",
+                                            &ch_right_h,
+                                            ScrollAxis::Horizontal,
+                                            -480.0,
+                                            11.5,
+                                        );
+                                        cx.stop_propagation();
+                                        cx.notify();
+                                    })),
+                            )
                         }),
                 ),
         );
@@ -1887,6 +1885,7 @@ pub fn render_detail(
         let mut gal_inner = h_flex()
             .flex_shrink_0()
             .items_start()
+            .px(px(48.))
             .gap(px(16.))
             .on_scroll(cx.listener(move |this, ev: &ScrollEvent, window, cx| {
                 match ev.delta {
@@ -1962,7 +1961,7 @@ pub fn render_detail(
                 .w_full()
                 .min_w_0()
                 .gap_3()
-                .child(section_header("相册", None))
+                .child(div().w_full().px(px(48.)).child(section_header("相册", None)))
                 .child(
                     div()
                         .relative()
@@ -1982,48 +1981,45 @@ pub fn render_detail(
                                 .py(px(2.))
                                 .child(gal_inner),
                         )
-                        .when(show_gal_arrows, |d| {
-                            let mut btn_l = floating_circle_btn("gal-left", 32.0)
-                                .absolute()
-                                .left(px(6.))
-                                .top(px(94.))
-                                .child(IconName::ChevronLeft)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.smooth_scroll.add_delta(
-                                        "row:detail-gallery",
-                                        &gal_left_h,
-                                        ScrollAxis::Horizontal,
-                                        520.0,
-                                        11.5,
-                                    );
-                                    cx.stop_propagation();
-                                    cx.notify();
-                                }));
-                            if gal_at_left {
-                                btn_l = btn_l.opacity(0.35);
-                            }
-
-                            let mut btn_r = floating_circle_btn("gal-right", 32.0)
-                                .absolute()
-                                .right(px(6.))
-                                .top(px(94.))
-                                .child(IconName::ChevronRight)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.smooth_scroll.add_delta(
-                                        "row:detail-gallery",
-                                        &gal_right_h,
-                                        ScrollAxis::Horizontal,
-                                        -520.0,
-                                        11.5,
-                                    );
-                                    cx.stop_propagation();
-                                    cx.notify();
-                                }));
-                            if gal_at_right {
-                                btn_r = btn_r.opacity(0.35);
-                            }
-
-                            d.child(btn_l).child(btn_r)
+                        .when(show_gal_arrows && !gal_at_left, |d| {
+                            d.child(
+                                floating_circle_btn("gal-left", 32.0)
+                                    .absolute()
+                                    .left(px(14.))
+                                    .top(px(94.))
+                                    .child(IconName::ChevronLeft)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.smooth_scroll.add_delta(
+                                            "row:detail-gallery",
+                                            &gal_left_h,
+                                            ScrollAxis::Horizontal,
+                                            520.0,
+                                            11.5,
+                                        );
+                                        cx.stop_propagation();
+                                        cx.notify();
+                                    })),
+                            )
+                        })
+                        .when(show_gal_arrows && !gal_at_right, |d| {
+                            d.child(
+                                floating_circle_btn("gal-right", 32.0)
+                                    .absolute()
+                                    .right(px(14.))
+                                    .top(px(94.))
+                                    .child(IconName::ChevronRight)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.smooth_scroll.add_delta(
+                                            "row:detail-gallery",
+                                            &gal_right_h,
+                                            ScrollAxis::Horizontal,
+                                            -520.0,
+                                            11.5,
+                                        );
+                                        cx.stop_propagation();
+                                        cx.notify();
+                                    })),
+                            )
                         }),
                 ),
         );
@@ -2067,6 +2063,7 @@ pub fn render_detail(
             v_flex()
                 .w_full()
                 .min_w_0()
+                .px(px(48.))
                 .gap_3()
                 .child(section_header("外部链接", None))
                 .child(links_row),
@@ -2104,6 +2101,7 @@ pub fn render_detail(
         let mut mi_inner = h_flex()
             .flex_shrink_0()
             .items_stretch()
+            .px(px(48.))
             .gap(px(14.))
             .on_scroll(cx.listener(move |this, ev: &ScrollEvent, window, cx| {
                 match ev.delta {
@@ -2264,9 +2262,10 @@ pub fn render_detail(
                 .w_full()
                 .min_w_0()
                 .gap_3()
-                .child(section_header("媒体信息", None))
+                .child(div().w_full().px(px(48.)).child(section_header("媒体信息", None)))
                 .child(
                     v_flex()
+                        .px(px(48.))
                         .gap_1()
                         .child(
                             div()
@@ -2304,48 +2303,45 @@ pub fn render_detail(
                                     .py(px(2.))
                                     .child(mi_inner),
                             )
-                            .when(show_mi_arrows, |d| {
-                                let mut btn_l = floating_circle_btn("mi-left", 32.0)
-                                    .absolute()
-                                    .left(px(4.))
-                                    .top(px(120.))
-                                    .child(IconName::ChevronLeft)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.smooth_scroll.add_delta(
-                                            "row:detail-media-info",
-                                            &mi_left_h,
-                                            ScrollAxis::Horizontal,
-                                            520.0,
-                                            11.5,
-                                        );
-                                        cx.stop_propagation();
-                                        cx.notify();
-                                    }));
-                                if mi_at_left {
-                                    btn_l = btn_l.opacity(0.35);
-                                }
-
-                                let mut btn_r = floating_circle_btn("mi-right", 32.0)
-                                    .absolute()
-                                    .right(px(4.))
-                                    .top(px(120.))
-                                    .child(IconName::ChevronRight)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.smooth_scroll.add_delta(
-                                            "row:detail-media-info",
-                                            &mi_right_h,
-                                            ScrollAxis::Horizontal,
-                                            -520.0,
-                                            11.5,
-                                        );
-                                        cx.stop_propagation();
-                                        cx.notify();
-                                    }));
-                                if mi_at_right {
-                                    btn_r = btn_r.opacity(0.35);
-                                }
-
-                                d.child(btn_l).child(btn_r)
+                            .when(show_mi_arrows && !mi_at_left, |d| {
+                                d.child(
+                                    floating_circle_btn("mi-left", 32.0)
+                                        .absolute()
+                                        .left(px(14.))
+                                        .top(px(120.))
+                                        .child(IconName::ChevronLeft)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.smooth_scroll.add_delta(
+                                                "row:detail-media-info",
+                                                &mi_left_h,
+                                                ScrollAxis::Horizontal,
+                                                520.0,
+                                                11.5,
+                                            );
+                                            cx.stop_propagation();
+                                            cx.notify();
+                                        })),
+                                )
+                            })
+                            .when(show_mi_arrows && !mi_at_right, |d| {
+                                d.child(
+                                    floating_circle_btn("mi-right", 32.0)
+                                        .absolute()
+                                        .right(px(14.))
+                                        .top(px(120.))
+                                        .child(IconName::ChevronRight)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.smooth_scroll.add_delta(
+                                                "row:detail-media-info",
+                                                &mi_right_h,
+                                                ScrollAxis::Horizontal,
+                                                -520.0,
+                                                11.5,
+                                            );
+                                            cx.stop_propagation();
+                                            cx.notify();
+                                        })),
+                                )
                             }),
                     )
                 }),
@@ -2365,6 +2361,7 @@ pub fn render_detail(
         let mut rel_inner = h_flex()
             .flex_shrink_0()
             .items_start()
+            .px(px(48.))
             .gap(px(16.))
             .on_scroll(cx.listener(move |this, ev: &ScrollEvent, window, cx| {
                 match ev.delta {
@@ -2425,7 +2422,7 @@ pub fn render_detail(
                 .w_full()
                 .min_w_0()
                 .gap_3()
-                .child(section_header("更多推荐", None))
+                .child(div().w_full().px(px(48.)).child(section_header("更多推荐", None)))
                 .child(
                     div()
                         .relative()
@@ -2446,48 +2443,45 @@ pub fn render_detail(
                                 .pb(px(4.))
                                 .child(rel_inner),
                         )
-                        .when(show_rel_arrows, |d| {
-                            let mut btn_l = floating_circle_btn("rel-left", 34.0)
-                                .absolute()
-                                .left(px(8.))
-                                .top(px(108.))
-                                .child(IconName::ChevronLeft)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.smooth_scroll.add_delta(
-                                        "row:detail-related",
-                                        &rel_left_h,
-                                        ScrollAxis::Horizontal,
-                                        560.0,
-                                        11.5,
-                                    );
-                                    cx.stop_propagation();
-                                    cx.notify();
-                                }));
-                            if rel_at_left {
-                                btn_l = btn_l.opacity(0.35);
-                            }
-
-                            let mut btn_r = floating_circle_btn("rel-right", 34.0)
-                                .absolute()
-                                .right(px(8.))
-                                .top(px(108.))
-                                .child(IconName::ChevronRight)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.smooth_scroll.add_delta(
-                                        "row:detail-related",
-                                        &rel_right_h,
-                                        ScrollAxis::Horizontal,
-                                        -560.0,
-                                        11.5,
-                                    );
-                                    cx.stop_propagation();
-                                    cx.notify();
-                                }));
-                            if rel_at_right {
-                                btn_r = btn_r.opacity(0.35);
-                            }
-
-                            d.child(btn_l).child(btn_r)
+                        .when(show_rel_arrows && !rel_at_left, |d| {
+                            d.child(
+                                floating_circle_btn("rel-left", 34.0)
+                                    .absolute()
+                                    .left(px(14.))
+                                    .top(px(108.))
+                                    .child(IconName::ChevronLeft)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.smooth_scroll.add_delta(
+                                            "row:detail-related",
+                                            &rel_left_h,
+                                            ScrollAxis::Horizontal,
+                                            560.0,
+                                            11.5,
+                                        );
+                                        cx.stop_propagation();
+                                        cx.notify();
+                                    })),
+                            )
+                        })
+                        .when(show_rel_arrows && !rel_at_right, |d| {
+                            d.child(
+                                floating_circle_btn("rel-right", 34.0)
+                                    .absolute()
+                                    .right(px(14.))
+                                    .top(px(108.))
+                                    .child(IconName::ChevronRight)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.smooth_scroll.add_delta(
+                                            "row:detail-related",
+                                            &rel_right_h,
+                                            ScrollAxis::Horizontal,
+                                            -560.0,
+                                            11.5,
+                                        );
+                                        cx.stop_propagation();
+                                        cx.notify();
+                                    })),
+                            )
                         }),
                 ),
         );
