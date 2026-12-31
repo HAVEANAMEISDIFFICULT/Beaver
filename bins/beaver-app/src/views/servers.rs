@@ -1851,7 +1851,6 @@ fn render_player_config_tab(
             view.app_settings.default_playback_quality.display_name(),
             &[
                 (PlaybackQuality::Original, "原画（直连）"),
-                (PlaybackQuality::Transcode40M, "4K · 40 Mbps"),
                 (PlaybackQuality::Transcode20M, "1080p · 20 Mbps"),
                 (PlaybackQuality::Transcode10M, "1080p · 10 Mbps"),
                 (PlaybackQuality::Transcode4M, "1080p · 4 Mbps"),

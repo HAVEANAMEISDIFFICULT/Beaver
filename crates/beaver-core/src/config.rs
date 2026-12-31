@@ -1310,7 +1310,7 @@ mod tests {
     #[test]
     fn playback_quality_metadata_and_serde_roundtrip() {
         assert_eq!(PlaybackQuality::default(), PlaybackQuality::Original);
-        assert_eq!(PlaybackQuality::ALL.len(), 6);
+        assert_eq!(PlaybackQuality::ALL.len(), 5);
         assert_eq!(PlaybackQuality::Original.max_bitrate(), None);
         assert_eq!(PlaybackQuality::Transcode10M.max_bitrate(), Some(10_000_000));
         assert_eq!(PlaybackQuality::Transcode2M.max_height(), Some(720));
