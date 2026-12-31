@@ -2,9 +2,9 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use beaver_core::{
-    Anime4kPreset, CastAvatarStyle, DetailTitleStyle, EpisodeBackdropStyle, HdrMode, ProxyMode,
-    RequestIdentity, SeriesClickAction, SkipMarkerMode, SubAssOverride, VideoBackend,
-    VideoOutputDriver, mpv_logs_dir,
+    Anime4kPreset, CastAvatarStyle, DetailTitleStyle, EpisodeBackdropStyle, HdrMode,
+    PlaybackQuality, ProxyMode, RequestIdentity, SeriesClickAction, SkipMarkerMode, SubAssOverride,
+    VideoBackend, VideoOutputDriver, mpv_logs_dir,
 };
 use beaver_storage::{
     SyncProviderKind, default_data_cache_dir, default_db_path, default_image_cache_dir,
@@ -1841,6 +1841,28 @@ fn render_player_config_tab(
             |this, val, cx| {
                 this.app_settings.hwdec_mode = val.to_string();
                 this.save_app_settings(None, cx);
+            },
+            cx,
+        ),
+        settings_select_row(
+            "pc-quality",
+            "默认播放画质",
+            "默认原画直连播放；弱网环境下可切换为服务端转码码率",
+            view.app_settings.default_playback_quality.display_name(),
+            &[
+                (PlaybackQuality::Original, "原画（直连）"),
+                (PlaybackQuality::Transcode40M, "4K · 40 Mbps"),
+                (PlaybackQuality::Transcode20M, "1080p · 20 Mbps"),
+                (PlaybackQuality::Transcode10M, "1080p · 10 Mbps"),
+                (PlaybackQuality::Transcode4M, "1080p · 4 Mbps"),
+                (PlaybackQuality::Transcode2M, "720p · 2 Mbps"),
+            ],
+            view.app_settings.default_playback_quality,
+            view,
+            |this, val, cx| {
+                this.app_settings.default_playback_quality = val;
+                this.active_playback_quality = val;
+                this.save_app_settings(Some(&format!("默认画质已切换为 {}", val.display_name())), cx);
             },
             cx,
         ),

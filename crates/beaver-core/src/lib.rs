@@ -16,8 +16,9 @@ pub use config::{
 pub use media::{
     ChapterInfo, CrossServerSource, ExternalLinkInfo, ExternalSubtitleTrack, GalleryImageInfo,
     ItemQuery, ItemSortBy, MediaDetail, MediaItem, MediaKind, MediaLibrary, MediaSourceInfo,
-    MediaStreamInfo, OnlineSubtitleItem, PagedResult, PersonInfo, PlaybackInfo, ProgressReport,
-    SeasonInfo, SeriesTree, SkipSegment, SkipSegmentKind, TrickplayInfo,
+    MediaStreamInfo, OnlineSubtitleItem, PagedResult, PersonInfo, PlaybackInfo, PlaybackQuality,
+    PlaybackResolveOptions, ProgressReport, SeasonInfo, SeriesTree, SkipSegment, SkipSegmentKind,
+    TrickplayInfo,
 };
 pub use paths::{
     app_data_dir, backup_dir, crashes_dir, data_cache_dir, db_path, image_cache_dir,

@@ -1,8 +1,9 @@
 use async_trait::async_trait;
 use beaver_core::{
     AuthSession, ExternalSubtitleTrack, ItemQuery, MediaDetail, MediaItem, MediaKind, MediaLibrary,
-    OnlineSubtitleItem, PagedResult, PlaybackInfo, ProgressReport, ProviderKind, ServerConfig,
-    ServerCredentials, SeriesTree, SkipSegment, SkipSegmentKind, TrickplayInfo,
+    OnlineSubtitleItem, PagedResult, PlaybackInfo, PlaybackResolveOptions, ProgressReport,
+    ProviderKind, ServerConfig, ServerCredentials, SeriesTree, SkipSegment, SkipSegmentKind,
+    TrickplayInfo,
 };
 use beaver_net::HttpClientPool;
 use serde_json::Value;
@@ -97,6 +98,17 @@ impl MediaProvider for JellyfinProvider {
         media_source_id: Option<&str>,
     ) -> Result<PlaybackInfo, ProviderError> {
         self.inner.resolve_playback(item_id, media_source_id).await
+    }
+
+    async fn resolve_playback_with_options(
+        &self,
+        item_id: &str,
+        media_source_id: Option<&str>,
+        opts: &PlaybackResolveOptions,
+    ) -> Result<PlaybackInfo, ProviderError> {
+        self.inner
+            .resolve_playback_with_options(item_id, media_source_id, opts)
+            .await
     }
 
     async fn report_progress(&self, report: &ProgressReport) -> Result<(), ProviderError> {

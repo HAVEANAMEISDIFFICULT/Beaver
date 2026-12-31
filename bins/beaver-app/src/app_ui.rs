@@ -6,7 +6,8 @@ use std::time::{Duration, Instant};
 use beaver_core::{
     Anime4kPreset, AppSettings, HdrMode, ItemQuery, MediaDetail, MediaItem, MediaKind,
     OnlineSubtitleItem, PlayEpisodeSummary, PlayRouteOption, PlaySessionPayload, PlaybackInfo,
-    ProviderKind, ProxyMode, ServerConfig, ServerCredentials, ServerRoute, SeriesTree,
+    PlaybackQuality, PlaybackResolveOptions, ProviderKind, ProxyMode, ServerConfig,
+    ServerCredentials, ServerRoute, SeriesTree,
     SkipMarkerMode, SubAssOverride, VideoBackend, match_language_code,
     match_preferred_version, mpv_conf_path, mpv_input_conf_path, mpv_logs_dir, parse_default_speed,
 };
@@ -286,6 +287,8 @@ pub struct BeaverAppView {
     // 播放器联播队列与下一集预加载缓存
     pub playback_queue: Vec<MediaItem>,
     pub playback_queue_idx: usize,
+    pub active_playback_quality: PlaybackQuality,
+    pub active_media_source_id: Option<String>,
     pub preloaded_next: Arc<Mutex<Option<(String, PlaybackInfo)>>>,
 
     // 播放管线快捷状态（与 app_settings 同步）
@@ -679,6 +682,12 @@ impl BeaverAppView {
                             } => {
                                 this.switch_route_in_player(route_id, resume_position_sec, cx);
                             }
+                            SupervisorAction::SwitchQuality {
+                                quality,
+                                resume_position_sec,
+                            } => {
+                                this.switch_quality_in_player(quality, resume_position_sec, cx);
+                            }
                             SupervisorAction::PreloadNext => {
                                 this.preload_next_episode();
                             }
@@ -959,6 +968,8 @@ impl BeaverAppView {
             update_status_msg: None,
             playback_queue: Vec::new(),
             playback_queue_idx: 0,
+            active_playback_quality: app_settings.default_playback_quality,
+            active_media_source_id: None,
             preloaded_next: Arc::new(Mutex::new(None)),
             hdr_mode: app_settings.hdr_mode,
             video_backend: app_settings.video_backend,
@@ -2356,7 +2367,38 @@ impl BeaverAppView {
         }
         self.servers = self.services.reload_providers();
         self.show_toast("正在原进度热切线路...");
-        self.dispatch_queue_item(None, true, Some(resume_position_sec), cx);
+        self.dispatch_queue_item(self.active_media_source_id.clone(), true, Some(resume_position_sec), cx);
+    }
+
+    pub fn resolve_options_for_server(
+        &self,
+        server_id: &str,
+        quality: PlaybackQuality,
+    ) -> PlaybackResolveOptions {
+        PlaybackResolveOptions {
+            strm_direct_play: self.app_settings.extra_for_server(server_id).strm_direct_play,
+            strip_cross_origin_token: self.app_settings.strm_strip_cross_origin_token,
+            quality,
+        }
+    }
+
+    pub fn switch_quality_in_player(
+        &mut self,
+        quality: PlaybackQuality,
+        resume_position_sec: f64,
+        cx: &mut Context<Self>,
+    ) {
+        self.active_playback_quality = quality;
+        if let Ok(mut g) = self.preloaded_next.lock() {
+            *g = None;
+        }
+        self.show_toast(format!("正在切换画质为 {}...", quality.display_name()));
+        self.dispatch_queue_item(
+            self.active_media_source_id.clone(),
+            true,
+            Some(resume_position_sec),
+            cx,
+        );
     }
 
     fn format_queue_title(item: &MediaItem) -> String {
@@ -2934,6 +2976,13 @@ impl BeaverAppView {
         let Some(item) = self.playback_queue.get(self.playback_queue_idx).cloned() else {
             return;
         };
+        if !in_place {
+            self.active_playback_quality = self.app_settings.default_playback_quality;
+        }
+        self.active_media_source_id = media_source_id.clone();
+        let resolve_opts =
+            self.resolve_options_for_server(&item.server_id, self.active_playback_quality);
+        let requested_quality = resolve_opts.quality;
         let total = self.playback_queue.len();
         let has_prev = self.playback_queue_idx > 0;
         let has_next = self.playback_queue_idx + 1 < total;
@@ -3034,7 +3083,10 @@ impl BeaverAppView {
 
         self.services.runtime.spawn(async move {
             // 若命中下一集预加载缓存且未指定特定版本/线路重解析，则免网络等待秒开
-            let cached_info = if media_source_id.is_none() && resume_override.is_none() {
+            let cached_info = if media_source_id.is_none()
+                && resume_override.is_none()
+                && requested_quality == PlaybackQuality::Original
+            {
                 preloaded_slot.lock().ok().and_then(|mut g| {
                     if g.as_ref().is_some_and(|(id, _)| id == &item.id) {
                         g.take().map(|(_, info)| info)
@@ -3054,7 +3106,11 @@ impl BeaverAppView {
                 (Ok(info), skip_res, tp_res)
             } else {
                 tokio::join!(
-                    provider.resolve_playback(&item.id, media_source_id.as_deref()),
+                    provider.resolve_playback_with_options(
+                        &item.id,
+                        media_source_id.as_deref(),
+                        &resolve_opts,
+                    ),
                     provider.get_intro_segments(&item.id),
                     provider.get_trickplay_info(&item.id),
                 )
@@ -3145,6 +3201,16 @@ impl BeaverAppView {
                     payload.start_position_sec = resume_sec;
                     payload.media_source_id = info.media_source_id;
                     payload.external_subtitles = info.external_subtitles;
+                    payload.playback_quality = info.active_quality;
+                    payload.is_transcoding = info.is_transcoding;
+                    if requested_quality != PlaybackQuality::Original
+                        && !info.is_transcoding
+                        && let Ok(mut q) = inbox.lock()
+                    {
+                        q.push(AsyncEvent::Toast(
+                            "当前服务器未开启转码，已自动回退原画直连".to_string(),
+                        ));
+                    }
                     let mut skip_segments = if server_skip_mode != SkipMarkerMode::Off {
                         skip_res.unwrap_or_default()
                     } else {
@@ -3255,8 +3321,12 @@ impl BeaverAppView {
             return;
         };
         let slot = Arc::clone(&self.preloaded_next);
+        let opts = self.resolve_options_for_server(&next_item.server_id, PlaybackQuality::Original);
         self.services.runtime.spawn(async move {
-            if let Ok(info) = provider.resolve_playback(&next_item.id, None).await {
+            if let Ok(info) = provider
+                .resolve_playback_with_options(&next_item.id, None, &opts)
+                .await
+            {
                 if let Ok(mut g) = slot.lock() {
                     *g = Some((next_item.id.clone(), info));
                 }

@@ -3,8 +3,9 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use beaver_core::{
     AuthSession, ExternalSubtitleTrack, ItemQuery, MediaDetail, MediaItem, MediaKind, MediaLibrary,
-    OnlineSubtitleItem, PagedResult, PlaybackInfo, ProgressReport, ProviderKind, ServerConfig,
-    ServerCredentials, ServerRoute, SeriesTree, SkipSegment, TrickplayInfo,
+    OnlineSubtitleItem, PagedResult, PlaybackInfo, PlaybackResolveOptions, ProgressReport,
+    ProviderKind, ServerConfig, ServerCredentials, ServerRoute, SeriesTree, SkipSegment,
+    TrickplayInfo,
 };
 use beaver_net::HttpClientPool;
 use tracing::{info, warn};
@@ -273,6 +274,27 @@ impl MediaProvider for RoutedProvider {
             let id = id.clone();
             let ms = ms.clone();
             async move { p.resolve_playback(&id, ms.as_deref()).await }
+        })
+        .await
+    }
+
+    async fn resolve_playback_with_options(
+        &self,
+        item_id: &str,
+        media_source_id: Option<&str>,
+        opts: &PlaybackResolveOptions,
+    ) -> Result<PlaybackInfo, ProviderError> {
+        let id = item_id.to_string();
+        let ms = media_source_id.map(str::to_string);
+        let opts_c = opts.clone();
+        self.run_with_failover(move |p| {
+            let id = id.clone();
+            let ms = ms.clone();
+            let opts_c = opts_c.clone();
+            async move {
+                p.resolve_playback_with_options(&id, ms.as_deref(), &opts_c)
+                    .await
+            }
         })
         .await
     }

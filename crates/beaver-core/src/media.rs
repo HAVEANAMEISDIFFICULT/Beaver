@@ -317,6 +317,91 @@ pub struct ExternalSubtitleTrack {
     pub http_headers: Vec<(String, String)>,
 }
 
+/// 播放画质与服务端转码策略
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlaybackQuality {
+    #[default]
+    Original,
+    Transcode40M,
+    Transcode20M,
+    Transcode10M,
+    Transcode4M,
+    Transcode2M,
+}
+
+impl PlaybackQuality {
+    pub const ALL: &'static [Self] = &[
+        Self::Original,
+        Self::Transcode40M,
+        Self::Transcode20M,
+        Self::Transcode10M,
+        Self::Transcode4M,
+        Self::Transcode2M,
+    ];
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::Original => "原画（直连）",
+            Self::Transcode40M => "4K · 40 Mbps",
+            Self::Transcode20M => "1080p · 20 Mbps",
+            Self::Transcode10M => "1080p · 10 Mbps",
+            Self::Transcode4M => "1080p · 4 Mbps",
+            Self::Transcode2M => "720p · 2 Mbps",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::Original => "无损原画直连播放",
+            Self::Transcode40M => "服务端转码 · 高码率 4K",
+            Self::Transcode20M => "服务端转码 · 蓝光画质",
+            Self::Transcode10M => "服务端转码 · 均衡清晰",
+            Self::Transcode4M => "服务端转码 · 省流流畅",
+            Self::Transcode2M => "服务端转码 · 弱网优先",
+        }
+    }
+
+    pub fn max_bitrate(self) -> Option<u64> {
+        match self {
+            Self::Original => None,
+            Self::Transcode40M => Some(40_000_000),
+            Self::Transcode20M => Some(20_000_000),
+            Self::Transcode10M => Some(10_000_000),
+            Self::Transcode4M => Some(4_000_000),
+            Self::Transcode2M => Some(2_000_000),
+        }
+    }
+
+    pub fn max_height(self) -> Option<u32> {
+        match self {
+            Self::Original => None,
+            Self::Transcode40M => Some(2160),
+            Self::Transcode20M | Self::Transcode10M | Self::Transcode4M => Some(1080),
+            Self::Transcode2M => Some(720),
+        }
+    }
+}
+
+/// 播放地址解析选项（控制 STRM 直连、跨域剥离令牌与服务端转码画质）
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PlaybackResolveOptions {
+    pub strm_direct_play: bool,
+    pub strip_cross_origin_token: bool,
+    pub quality: PlaybackQuality,
+}
+
+impl Default for PlaybackResolveOptions {
+    fn default() -> Self {
+        Self {
+            strm_direct_play: true,
+            strip_cross_origin_token: true,
+            quality: PlaybackQuality::Original,
+        }
+    }
+}
+
 /// 播放解析结果
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PlaybackInfo {
@@ -325,6 +410,10 @@ pub struct PlaybackInfo {
     pub http_headers: Vec<(String, String)>,
     #[serde(default)]
     pub is_strm_redirect: bool,
+    #[serde(default)]
+    pub is_transcoding: bool,
+    #[serde(default)]
+    pub active_quality: PlaybackQuality,
     #[serde(default)]
     pub external_subtitles: Vec<ExternalSubtitleTrack>,
     #[serde(default)]

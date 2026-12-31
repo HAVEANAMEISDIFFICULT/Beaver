@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use regex::RegexBuilder;
 use serde::{Deserialize, Serialize};
 
-use crate::media::MediaSourceInfo;
+use crate::media::{MediaSourceInfo, PlaybackQuality};
 use crate::server::ProxyMode;
 
 /// `libmpv` `sub-ass-override` 模式（控制是否覆盖 ASS/SSA 字幕原始样式）
@@ -803,6 +803,7 @@ pub struct AppSettings {
     pub vo_driver: VideoOutputDriver,
     pub video_backend: VideoBackend,
     pub d3d11_adapter: String,
+    pub default_playback_quality: PlaybackQuality,
     pub hdr_mode: HdrMode,
     pub anime4k_preset: Anime4kPreset,
     pub hwdec_mode: String,
@@ -898,6 +899,7 @@ impl Default for AppSettings {
             vo_driver: VideoOutputDriver::default(),
             video_backend: VideoBackend::D3d11,
             d3d11_adapter: String::new(),
+            default_playback_quality: PlaybackQuality::Original,
             hdr_mode: HdrMode::AutoPassthrough,
             anime4k_preset: Anime4kPreset::Off,
             hwdec_mode: default_hwdec_mode(),
@@ -1302,5 +1304,21 @@ mod tests {
         assert_eq!(empty.active_subtitle_preset().border_size, 3);
         assert_eq!(empty.active_subtitle_preset().shadow_offset, 0);
         assert_eq!(empty.active_subtitle_preset().scale_pct, 100);
+        assert_eq!(empty.default_playback_quality, PlaybackQuality::Original);
+    }
+
+    #[test]
+    fn playback_quality_metadata_and_serde_roundtrip() {
+        assert_eq!(PlaybackQuality::default(), PlaybackQuality::Original);
+        assert_eq!(PlaybackQuality::ALL.len(), 6);
+        assert_eq!(PlaybackQuality::Original.max_bitrate(), None);
+        assert_eq!(PlaybackQuality::Transcode10M.max_bitrate(), Some(10_000_000));
+        assert_eq!(PlaybackQuality::Transcode2M.max_height(), Some(720));
+
+        let mut s = AppSettings::default();
+        s.default_playback_quality = PlaybackQuality::Transcode20M;
+        let json = serde_json::to_string(&s).expect("serialize");
+        let back: AppSettings = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(back.default_playback_quality, PlaybackQuality::Transcode20M);
     }
 }

@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 
 use beaver_core::{
     Anime4kPreset, ChapterInfo, HdrMode, OnlineSubtitleItem, PlayEpisodeSummary, PlayRouteOption,
-    PlaybackStateSnapshot, SkipMarkerMode, SkipSegment, SkipSegmentKind, SubAssOverride,
-    SubtitleStylePreset, TrickplayInfo,
+    PlaybackQuality, PlaybackStateSnapshot, SkipMarkerMode, SkipSegment, SkipSegmentKind,
+    SubAssOverride, SubtitleStylePreset, TrickplayInfo,
 };
 use beaver_danmaku::{DanmakuComment, DanmakuFilterConfig, DanmakuMode};
 use beaver_ipc::{AppToPlayer, IpcEnvelope, IpcPipeClient, PlayerControlCommand, PlayerToApp};
@@ -64,6 +64,7 @@ enum PlayerPopover {
 enum PlayerSettingsPage {
     #[default]
     Root,
+    Quality,
     ScaleMode,
     Anime4k,
     HdrAndRoutes,
@@ -171,6 +172,8 @@ pub struct PlayerSharedState {
     pub pip: bool,
     pub osd_visible: bool,
     pub hdr_mode: HdrMode,
+    pub playback_quality: PlaybackQuality,
+    pub is_transcoding: bool,
     pub anime4k_preset: Anime4kPreset,
     pub active_shader_count: usize,
     pub overlay_hwnd: isize,
@@ -259,6 +262,8 @@ impl PlayerSharedState {
             pip: false,
             osd_visible: true,
             hdr_mode: HdrMode::AutoPassthrough,
+            playback_quality: PlaybackQuality::Original,
+            is_transcoding: false,
             anime4k_preset: Anime4kPreset::Off,
             active_shader_count: 0,
             overlay_hwnd: 0,
@@ -446,6 +451,18 @@ impl PlayerSharedState {
             });
         }
         self.set_toast("正在热切播放线路...");
+        self.touch_activity();
+        self.bump_rev();
+    }
+
+    pub fn request_switch_quality(&mut self, quality: PlaybackQuality, resume_position_sec: f64) {
+        if let Some(tx) = &self.ipc_event_tx {
+            let _ = tx.send(PlayerToApp::RequestSwitchQuality {
+                quality,
+                resume_position_sec,
+            });
+        }
+        self.set_toast(format!("正在切换画质: {}", quality.display_name()));
         self.touch_activity();
         self.bump_rev();
     }
@@ -1442,6 +1459,8 @@ impl Render for OverlayView {
             pip,
             osd_visible,
             hdr_mode,
+            playback_quality,
+            is_transcoding,
             anime4k,
             scale_mode,
             skip_mode,
@@ -1521,6 +1540,8 @@ impl Render for OverlayView {
                 st.pip,
                 st.osd_visible,
                 st.hdr_mode,
+                st.playback_quality,
+                st.is_transcoding,
                 st.anime4k_preset,
                 st.scale_mode,
                 st.skip_mode,
@@ -3032,7 +3053,9 @@ impl Render for OverlayView {
                     PlayerPopover::Audio => 300.0,
                     PlayerPopover::Settings => match self.settings_page {
                         PlayerSettingsPage::Root => 272.0,
-                        PlayerSettingsPage::Anime4k | PlayerSettingsPage::HdrAndRoutes => 328.0,
+                        PlayerSettingsPage::Quality
+                        | PlayerSettingsPage::Anime4k
+                        | PlayerSettingsPage::HdrAndRoutes => 328.0,
                         PlayerSettingsPage::Subtitles => 340.0,
                         _ => 292.0,
                     },
@@ -3314,6 +3337,24 @@ impl Render for OverlayView {
                                     )
                                     .child(
                                         settings_menu_row(
+                                            "set-quality",
+                                            "播放画质",
+                                            Some(if is_transcoding {
+                                                format!("{} · 转码", playback_quality.display_name())
+                                            } else {
+                                                playback_quality.display_name().to_string()
+                                            }),
+                                        )
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.settings_page = PlayerSettingsPage::Quality;
+                                            this.reset_popover_scroll();
+                                            this.touch_activity();
+                                            cx.notify();
+                                        })),
+                                    )
+                                    .child(
+                                        settings_menu_row(
                                             "set-scale",
                                             "缩放模式",
                                             Some(scale_mode.display_name().to_string()),
@@ -3415,6 +3456,40 @@ impl Render for OverlayView {
                                             cx.notify();
                                         })),
                                     );
+                            }
+                            PlayerSettingsPage::Quality => {
+                                scroll_body = scroll_body.child(
+                                    settings_back_header("set-back-quality", "播放画质").on_click(
+                                        cx.listener(|this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.settings_page = PlayerSettingsPage::Root;
+                                            this.reset_popover_scroll();
+                                            this.touch_activity();
+                                            cx.notify();
+                                        }),
+                                    ),
+                                );
+                                for &q in PlaybackQuality::ALL {
+                                    let active = playback_quality == q;
+                                    scroll_body = scroll_body.child(
+                                        popover_option(
+                                            ElementId::Name(format!("qual-{q:?}").into()),
+                                            q.display_name(),
+                                            Some(q.description().into()),
+                                            active,
+                                        )
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            if !active && let Ok(mut st) = this.shared.lock() {
+                                                let cur = st.position_sec;
+                                                st.request_switch_quality(q, cur);
+                                            }
+                                            this.active_popover = None;
+                                            this.settings_page = PlayerSettingsPage::Root;
+                                            cx.notify();
+                                        })),
+                                    );
+                                }
                             }
                             PlayerSettingsPage::ScaleMode => {
                                 scroll_body = scroll_body.child(
@@ -5281,6 +5356,8 @@ pub async fn run_ipc_loop(
                                 st.loading_media = true;
                                 st.position_sec = payload.start_position_sec;
                                 st.hdr_mode = payload.hdr_mode;
+                                st.playback_quality = payload.playback_quality;
+                                st.is_transcoding = payload.is_transcoding;
                                 st.anime4k_preset = payload.anime4k_preset;
                                 st.has_prev_episode = payload.has_prev_episode;
                                 st.has_next_episode = payload.has_next_episode;

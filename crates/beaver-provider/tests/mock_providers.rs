@@ -4,8 +4,8 @@ use std::sync::{
 };
 
 use beaver_core::{
-    ProviderKind, ProxyMode, RequestIdentity, ServerConfig, ServerCredentials, ServerRoute,
-    SkipSegmentKind,
+    PlaybackQuality, PlaybackResolveOptions, ProviderKind, ProxyMode, RequestIdentity,
+    ServerConfig, ServerCredentials, ServerRoute, SkipSegmentKind,
 };
 use beaver_net::HttpClientPool;
 use beaver_provider::{
@@ -497,4 +497,102 @@ async fn emby_and_jellyfin_switch_request_identity_dynamically() {
             "got: {req}"
         );
     }
+}
+
+#[tokio::test]
+async fn emby_strm_direct_play_toggle_and_hls_transcode_fallback() {
+    let captured = Arc::new(Mutex::new(Vec::<String>::new()));
+    let captured_c = Arc::clone(&captured);
+    let base = spawn_router(move |req| {
+        if let Ok(mut list) = captured_c.lock() {
+            list.push(req.to_string());
+        }
+        if req.starts_with("POST /Items/strm1/PlaybackInfo") {
+            return (
+                200,
+                r#"{"MediaSources":[{"Id":"ms-strm","Name":"4K STRM","Container":"mkv","Protocol":"Http","IsRemote":true,"Path":"https://cdn.example.net/movie.mkv","DirectStreamUrl":"/Videos/strm1/stream.mkv?Static=true&MediaSourceId=ms-strm","MediaStreams":[]}]}"#.into(),
+            );
+        }
+        if req.starts_with("POST /Items/tx1/PlaybackInfo") {
+            return (
+                200,
+                r#"{"MediaSources":[{"Id":"ms-tx","Name":"4K","Container":"mkv","TranscodingUrl":"/videos/tx1/main.m3u8?VideoCodec=h264","MediaStreams":[]}]}"#.into(),
+            );
+        }
+        if req.starts_with("POST /Items/notx1/PlaybackInfo") {
+            return (
+                200,
+                r#"{"MediaSources":[{"Id":"ms-notx","Name":"4K","Container":"mkv","DirectStreamUrl":"/Videos/notx1/stream.mkv?Static=true&MediaSourceId=ms-notx","MediaStreams":[]}]}"#.into(),
+            );
+        }
+        (404, "{}".into())
+    })
+    .await;
+
+    let pool = HttpClientPool::new();
+    let srv = mock_server("emby-play", "Emby", ProviderKind::Emby, base.clone());
+    let emby = EmbyProvider::new(srv, base, Some("r1".into()), pool);
+
+    // 1. strm_direct_play = true 优先直连 STRM Path
+    let direct_opts = PlaybackResolveOptions {
+        strm_direct_play: true,
+        strip_cross_origin_token: true,
+        quality: PlaybackQuality::Original,
+    };
+    let info_direct = emby
+        .resolve_playback_with_options("strm1", None, &direct_opts)
+        .await
+        .unwrap();
+    assert_eq!(info_direct.media_url, "https://cdn.example.net/movie.mkv");
+    assert!(info_direct.is_strm_redirect);
+    assert!(!info_direct.is_transcoding);
+
+    // 2. strm_direct_play = false 改走服务端代理 DirectStreamUrl
+    let proxy_opts = PlaybackResolveOptions {
+        strm_direct_play: false,
+        strip_cross_origin_token: true,
+        quality: PlaybackQuality::Original,
+    };
+    let info_proxy = emby
+        .resolve_playback_with_options("strm1", None, &proxy_opts)
+        .await
+        .unwrap();
+    assert!(info_proxy.media_url.contains("/Videos/strm1/stream.mkv"));
+    assert!(!info_proxy.media_url.contains("cdn.example.net"));
+    assert!(!info_proxy.is_transcoding);
+
+    // 3. 服务端 HLS 转码画质请求，返回 TranscodingUrl 并自动补 api_key
+    let tx_opts = PlaybackResolveOptions {
+        strm_direct_play: true,
+        strip_cross_origin_token: true,
+        quality: PlaybackQuality::Transcode10M,
+    };
+    let info_tx = emby
+        .resolve_playback_with_options("tx1", None, &tx_opts)
+        .await
+        .unwrap();
+    assert!(info_tx.is_transcoding);
+    assert_eq!(info_tx.active_quality, PlaybackQuality::Transcode10M);
+    assert!(info_tx.media_url.contains("/videos/tx1/main.m3u8"));
+    assert!(info_tx.media_url.contains("api_key=tok-abc"));
+    {
+        let reqs = captured.lock().unwrap();
+        let req = reqs
+            .iter()
+            .rev()
+            .find(|r| r.starts_with("POST /Items/tx1/PlaybackInfo"))
+            .expect("expected transcode playback request");
+        assert!(req.contains("\"EnableDirectPlay\":false"), "got: {req}");
+        assert!(req.contains("\"MaxStreamingBitrate\":10000000"), "got: {req}");
+        assert!(req.contains("\"Protocol\":\"hls\""), "got: {req}");
+    }
+
+    // 4. 服务端未开启转码时优雅回退原画直连
+    let info_fb = emby
+        .resolve_playback_with_options("notx1", None, &tx_opts)
+        .await
+        .unwrap();
+    assert!(!info_fb.is_transcoding);
+    assert_eq!(info_fb.active_quality, PlaybackQuality::Original);
+    assert!(info_fb.media_url.contains("/Videos/notx1/stream.mkv"));
 }

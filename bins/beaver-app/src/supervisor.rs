@@ -7,8 +7,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use beaver_core::{
-    MediaKind, OnlineSubtitleItem, PlaySessionPayload, PlaybackStateSnapshot, ProgressReport,
-    SubtitleStylePreset,
+    MediaKind, OnlineSubtitleItem, PlaySessionPayload, PlaybackQuality, PlaybackStateSnapshot,
+    ProgressReport, SubtitleStylePreset,
 };
 use beaver_ipc::{
     AppToPlayer, IpcEnvelope, IpcPipeServer, PlayerControlCommand, PlayerToApp,
@@ -42,6 +42,10 @@ pub enum SupervisorAction {
     EpisodeIndex(usize),
     SwitchRoute {
         route_id: String,
+        resume_position_sec: f64,
+    },
+    SwitchQuality {
+        quality: PlaybackQuality,
         resume_position_sec: f64,
     },
     PreloadNext,
@@ -513,6 +517,19 @@ impl PlayerSupervisor {
                                                 st.pending_actions.push_back(
                                                     SupervisorAction::SwitchRoute {
                                                         route_id,
+                                                        resume_position_sec,
+                                                    },
+                                                );
+                                            }
+                                        }
+                                        PlayerToApp::RequestSwitchQuality {
+                                            quality,
+                                            resume_position_sec,
+                                        } => {
+                                            if let Ok(mut st) = state_arc.lock() {
+                                                st.pending_actions.push_back(
+                                                    SupervisorAction::SwitchQuality {
+                                                        quality,
                                                         resume_position_sec,
                                                     },
                                                 );

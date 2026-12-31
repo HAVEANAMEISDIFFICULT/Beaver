@@ -1,5 +1,5 @@
 use beaver_core::{
-    Anime4kPreset, OnlineSubtitleItem, PlaySessionPayload, PlaybackStateSnapshot,
+    Anime4kPreset, OnlineSubtitleItem, PlaySessionPayload, PlaybackQuality, PlaybackStateSnapshot,
     SubtitleStylePreset,
 };
 use serde::{Deserialize, Serialize};
@@ -103,6 +103,10 @@ pub enum PlayerToApp {
     RequestEpisodeIndex(usize),
     RequestSwitchRoute {
         route_id: String,
+        resume_position_sec: f64,
+    },
+    RequestSwitchQuality {
+        quality: PlaybackQuality,
         resume_position_sec: f64,
     },
     /// M2.2 下一集智能预加载、在线字幕搜索/下载与弹幕拉取

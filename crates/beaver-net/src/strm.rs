@@ -24,6 +24,16 @@ impl StrmResolver {
         initial_url: &str,
         initial_headers: &[(String, String)],
     ) -> Result<ResolvedStream, NetError> {
+        Self::resolve_stream_url_with_policy(no_redirect_client, initial_url, initial_headers, true)
+            .await
+    }
+
+    pub async fn resolve_stream_url_with_policy(
+        no_redirect_client: &Client,
+        initial_url: &str,
+        initial_headers: &[(String, String)],
+        strip_cross_origin_token: bool,
+    ) -> Result<ResolvedStream, NetError> {
         let origin = Url::parse(initial_url)?;
         let initial_host = origin.host_str().map(str::to_ascii_lowercase);
         let mut current_url = origin;
@@ -74,8 +84,8 @@ impl StrmResolver {
             break;
         }
 
-        // 若发生跨域跳转（如 Emby -> 阿里云盘/115 直链），剥离敏感鉴权头，仅保留 User-Agent 等安全头
-        let final_headers = if cross_origin {
+        // 若发生跨域跳转（如 Emby -> 阿里云盘/115 直链），按策略剥离敏感鉴权头，仅保留 User-Agent 等安全头
+        let final_headers = if cross_origin && strip_cross_origin_token {
             initial_headers
                 .iter()
                 .filter(|(k, _)| {
@@ -212,13 +222,17 @@ mod tests {
         let redirect_addr = redirect_listener.local_addr().unwrap();
         let loc_header = target_url.clone();
         tokio::spawn(async move {
-            if let Ok((mut sock, _)) = redirect_listener.accept().await {
-                let mut buf = [0u8; 1024];
-                let _ = sock.read(&mut buf).await;
-                let resp = format!(
-                    "HTTP/1.1 302 Found\r\nLocation: {loc_header}\r\nContent-Length: 0\r\n\r\n"
-                );
-                let _ = sock.write_all(resp.as_bytes()).await;
+            loop {
+                if let Ok((mut sock, _)) = redirect_listener.accept().await {
+                    let mut buf = [0u8; 1024];
+                    let _ = sock.read(&mut buf).await;
+                    let resp = format!(
+                        "HTTP/1.1 302 Found\r\nLocation: {loc_header}\r\nContent-Length: 0\r\n\r\n"
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                } else {
+                    break;
+                }
             }
         });
 
@@ -251,6 +265,21 @@ mod tests {
                 .http_headers
                 .iter()
                 .any(|(k, _)| k.to_ascii_lowercase() == "user-agent")
+        );
+
+        let kept = StrmResolver::resolve_stream_url_with_policy(
+            &client,
+            &format!("http://127.0.0.1:{}/stream", redirect_addr.port()),
+            &headers,
+            false,
+        )
+        .await
+        .unwrap();
+        assert!(kept.redirected && kept.cross_origin);
+        assert!(
+            kept.http_headers
+                .iter()
+                .any(|(k, _)| k.to_ascii_lowercase() == "x-emby-token")
         );
     }
 }

@@ -1,8 +1,9 @@
 use beaver_core::{
     AuthSession, ChapterInfo, ExternalLinkInfo, ExternalSubtitleTrack, GalleryImageInfo, ItemQuery,
     MediaDetail, MediaItem, MediaKind, MediaLibrary, MediaSourceInfo, MediaStreamInfo,
-    OnlineSubtitleItem, PagedResult, PersonInfo, PlaybackInfo, ProgressReport, ProviderKind,
-    SeasonInfo, ServerConfig, ServerCredentials, SeriesTree, TrickplayInfo,
+    OnlineSubtitleItem, PagedResult, PersonInfo, PlaybackInfo, PlaybackQuality,
+    PlaybackResolveOptions, ProgressReport, ProviderKind, SeasonInfo, ServerConfig,
+    ServerCredentials, SeriesTree, TrickplayInfo,
 };
 use beaver_net::{HttpClientPool, StrmResolver};
 use reqwest::Client;
@@ -129,6 +130,7 @@ struct EmbyMediaSourceDto {
     protocol: Option<String>,
     path: Option<String>,
     direct_stream_url: Option<String>,
+    transcoding_url: Option<String>,
     #[serde(default)]
     is_remote: bool,
     #[serde(default)]
@@ -960,25 +962,95 @@ impl EmbyFamilyClient {
         item_id: &str,
         media_source_id: Option<&str>,
     ) -> Result<PlaybackInfo, ProviderError> {
-        let path = format!(
-            "/Items/{item_id}/PlaybackInfo?UserId={}&IsPlayback=true&AutoOpenLiveStream=true",
-            self.server.user_id
-        );
+        self.resolve_playback_with_options(
+            item_id,
+            media_source_id,
+            &PlaybackResolveOptions::default(),
+        )
+        .await
+    }
+
+    pub async fn resolve_playback_with_options(
+        &self,
+        item_id: &str,
+        media_source_id: Option<&str>,
+        opts: &PlaybackResolveOptions,
+    ) -> Result<PlaybackInfo, ProviderError> {
+        let transcode_bps = opts.quality.max_bitrate();
+        let path = if let Some(bps) = transcode_bps {
+            format!(
+                "/Items/{item_id}/PlaybackInfo?UserId={}&IsPlayback=true&AutoOpenLiveStream=true&MaxStreamingBitrate={bps}&EnableDirectPlay=false&EnableDirectStream=true&EnableTranscoding=true",
+                self.server.user_id
+            )
+        } else {
+            format!(
+                "/Items/{item_id}/PlaybackInfo?UserId={}&IsPlayback=true&AutoOpenLiveStream=true",
+                self.server.user_id
+            )
+        };
         let id = self.pool.request_identity();
-        let body = json!({
-            "UserId": self.server.user_id,
-            "AutoOpenLiveStream": true,
-            "IsPlayback": true,
-            "MediaSourceId": media_source_id,
-            "DeviceProfile": {
-                "Name": id.client_name(),
-                "MaxStaticBitrate": 1_000_000_000u64,
-                "MaxStreamingBitrate": 1_000_000_000u64,
-                "DirectPlayProfiles": [
-                    { "Type": "Video" }
-                ]
-            }
-        });
+        let body = if let Some(bps) = transcode_bps {
+            let conditions = if let Some(max_h) = opts.quality.max_height() {
+                json!([{
+                    "Condition": "LessThanEqual",
+                    "Property": "Height",
+                    "Value": max_h.to_string(),
+                    "IsRequired": false
+                }])
+            } else {
+                json!([])
+            };
+            json!({
+                "UserId": self.server.user_id,
+                "AutoOpenLiveStream": true,
+                "IsPlayback": true,
+                "MediaSourceId": media_source_id,
+                "MaxStreamingBitrate": bps,
+                "EnableDirectPlay": false,
+                "EnableDirectStream": true,
+                "EnableTranscoding": true,
+                "DeviceProfile": {
+                    "Name": id.client_name(),
+                    "MaxStaticBitrate": bps,
+                    "MaxStreamingBitrate": bps,
+                    "DirectPlayProfiles": [],
+                    "TranscodingProfiles": [{
+                        "Container": "ts",
+                        "Type": "Video",
+                        "VideoCodec": "h264,hevc",
+                        "AudioCodec": "aac,mp3,ac3,eac3",
+                        "Protocol": "hls",
+                        "Context": "Streaming",
+                        "MaxAudioChannels": "6",
+                        "MinSegments": 1,
+                        "BreakOnNonKeyFrames": true,
+                        "Conditions": conditions
+                    }],
+                    "SubtitleProfiles": [
+                        { "Format": "ass", "Method": "External" },
+                        { "Format": "ssa", "Method": "External" },
+                        { "Format": "srt", "Method": "External" },
+                        { "Format": "subrip", "Method": "External" },
+                        { "Format": "vtt", "Method": "External" }
+                    ]
+                }
+            })
+        } else {
+            json!({
+                "UserId": self.server.user_id,
+                "AutoOpenLiveStream": true,
+                "IsPlayback": true,
+                "MediaSourceId": media_source_id,
+                "DeviceProfile": {
+                    "Name": id.client_name(),
+                    "MaxStaticBitrate": 1_000_000_000u64,
+                    "MaxStreamingBitrate": 1_000_000_000u64,
+                    "DirectPlayProfiles": [
+                        { "Type": "Video" }
+                    ]
+                }
+            })
+        };
         let val = self.post_json(&path, &body).await?;
         let resp: EmbyPlaybackInfoResponse =
             serde_json::from_value(val).map_err(|e| ProviderError::Parse(e.to_string()))?;
@@ -993,46 +1065,10 @@ impl EmbyFamilyClient {
         }
         .ok_or_else(|| ProviderError::Parse("PlaybackInfo 未返回任何 MediaSource".into()))?;
 
-        let raw_url = if let Some(direct) = &source.direct_stream_url
-            && !direct.is_empty()
-        {
-            join_server_relative_url(&self.base_url, direct)
-        } else if source.is_remote
-            && let Some(p) = &source.path
-            && is_public_http_url(p)
-        {
-            p.clone()
-        } else {
-            let ext = if source.container.is_empty() {
-                "mkv"
-            } else {
-                source.container.as_str()
-            };
-            let psid_part = resp
-                .play_session_id
-                .as_deref()
-                .filter(|s| !s.is_empty())
-                .map(|s| format!("&PlaySessionId={s}"))
-                .unwrap_or_default();
-            format!(
-                "{}/Videos/{item_id}/stream.{ext}?Static=true&MediaSourceId={}{psid_part}&api_key={}",
-                self.base_url, source.id, self.server.access_token
-            )
-        };
-
         let base_headers = self.media_http_headers();
-        let no_redirect = self.no_redirect_client()?;
-        let resolved = StrmResolver::resolve_stream_url(&no_redirect, &raw_url, &base_headers)
-            .await
-            .unwrap_or(beaver_net::ResolvedStream {
-                final_url: raw_url,
-                http_headers: base_headers.clone(),
-                redirected: false,
-                cross_origin: false,
-            });
 
         // 提取外挂字幕
-        let external_subtitles = source
+        let external_subtitles: Vec<ExternalSubtitleTrack> = source
             .media_streams
             .iter()
             .filter(|s| s.kind.eq_ignore_ascii_case("subtitle") && s.is_external)
@@ -1062,10 +1098,93 @@ impl EmbyFamilyClient {
             })
             .collect();
 
+        // 1. 服务端转码 HLS 分支（若服务端返回 TranscodingUrl，直接下发给 libmpv 播放，不做 HEAD/Range 探测）
+        if transcode_bps.is_some()
+            && let Some(turl) = source
+                .transcoding_url
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        {
+            let mut full_url = join_server_relative_url(&self.base_url, turl);
+            let lower = full_url.to_ascii_lowercase();
+            if !lower.contains("api_key=")
+                && !lower.contains("apikey=")
+                && !self.server.access_token.is_empty()
+            {
+                let sep = if full_url.contains('?') { '&' } else { '?' };
+                full_url.push_str(&format!("{sep}api_key={}", self.server.access_token));
+            }
+            return Ok(PlaybackInfo {
+                media_url: full_url,
+                http_headers: base_headers,
+                is_strm_redirect: false,
+                is_transcoding: true,
+                active_quality: opts.quality,
+                external_subtitles,
+                start_position_sec: 0.0,
+                route_id: self.route_id.clone(),
+                media_source_id: Some(source.id.clone()),
+            });
+        }
+
+        // 2. 原画直连 / STRM 策略（若服务端禁用转码，也优雅回退至这里）
+        let remote_strm_url = source.path.as_deref().filter(|p| {
+            is_public_http_url(p)
+                && (source.is_remote
+                    || source
+                        .protocol
+                        .as_deref()
+                        .is_some_and(|pr| pr.eq_ignore_ascii_case("Http")))
+        });
+
+        let raw_url = if opts.strm_direct_play
+            && let Some(p) = remote_strm_url
+        {
+            p.to_string()
+        } else if let Some(direct) = &source.direct_stream_url
+            && !direct.is_empty()
+        {
+            join_server_relative_url(&self.base_url, direct)
+        } else {
+            let ext = if source.container.is_empty() {
+                "mkv"
+            } else {
+                source.container.as_str()
+            };
+            let psid_part = resp
+                .play_session_id
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .map(|s| format!("&PlaySessionId={s}"))
+                .unwrap_or_default();
+            format!(
+                "{}/Videos/{item_id}/stream.{ext}?Static=true&MediaSourceId={}{psid_part}&api_key={}",
+                self.base_url, source.id, self.server.access_token
+            )
+        };
+
+        let no_redirect = self.no_redirect_client()?;
+        let resolved = StrmResolver::resolve_stream_url_with_policy(
+            &no_redirect,
+            &raw_url,
+            &base_headers,
+            opts.strip_cross_origin_token,
+        )
+        .await
+        .unwrap_or(beaver_net::ResolvedStream {
+            final_url: raw_url,
+            http_headers: base_headers.clone(),
+            redirected: false,
+            cross_origin: false,
+        });
+
         Ok(PlaybackInfo {
             media_url: resolved.final_url,
             http_headers: resolved.http_headers,
-            is_strm_redirect: resolved.redirected || source.is_remote,
+            is_strm_redirect: resolved.redirected || (opts.strm_direct_play && remote_strm_url.is_some()),
+            is_transcoding: false,
+            active_quality: PlaybackQuality::Original,
             external_subtitles,
             start_position_sec: 0.0,
             route_id: self.route_id.clone(),

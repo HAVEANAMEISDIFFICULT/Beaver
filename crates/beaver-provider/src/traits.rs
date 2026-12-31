@@ -1,8 +1,8 @@
 use async_trait::async_trait;
 use beaver_core::{
     AuthSession, ExternalSubtitleTrack, ItemQuery, MediaDetail, MediaItem, MediaKind, MediaLibrary,
-    OnlineSubtitleItem, PagedResult, PlaybackInfo, ProgressReport, ProviderKind,
-    ServerCredentials, SeriesTree, SkipSegment, TrickplayInfo,
+    OnlineSubtitleItem, PagedResult, PlaybackInfo, PlaybackResolveOptions, ProgressReport,
+    ProviderKind, ServerCredentials, SeriesTree, SkipSegment, TrickplayInfo,
 };
 use thiserror::Error;
 
@@ -72,6 +72,14 @@ pub trait MediaProvider: Send + Sync {
         item_id: &str,
         media_source_id: Option<&str>,
     ) -> Result<PlaybackInfo, ProviderError>;
+    async fn resolve_playback_with_options(
+        &self,
+        item_id: &str,
+        media_source_id: Option<&str>,
+        _opts: &PlaybackResolveOptions,
+    ) -> Result<PlaybackInfo, ProviderError> {
+        self.resolve_playback(item_id, media_source_id).await
+    }
     async fn report_progress(&self, report: &ProgressReport) -> Result<(), ProviderError>;
     async fn toggle_played(&self, item_id: &str, played: bool) -> Result<(), ProviderError>;
     async fn toggle_favorite(&self, item_id: &str, favorite: bool) -> Result<(), ProviderError>;

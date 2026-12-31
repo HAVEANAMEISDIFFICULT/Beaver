@@ -1,8 +1,9 @@
 use async_trait::async_trait;
 use beaver_core::{
     AuthSession, ExternalSubtitleTrack, ItemQuery, MediaDetail, MediaItem, MediaKind, MediaLibrary,
-    MediaSourceInfo, PagedResult, PlaybackInfo, ProgressReport, ProviderKind, SeasonInfo,
-    ServerConfig, ServerCredentials, SeriesTree, SkipSegment,
+    MediaSourceInfo, PagedResult, PlaybackInfo, PlaybackQuality, PlaybackResolveOptions,
+    ProgressReport, ProviderKind, SeasonInfo, ServerConfig, ServerCredentials, SeriesTree,
+    SkipSegment,
 };
 use beaver_net::{HttpClientPool, StrmResolver};
 use md5::{Digest, Md5};
@@ -488,7 +489,21 @@ impl MediaProvider for FnosProvider {
     async fn resolve_playback(
         &self,
         item_id: &str,
+        media_source_id: Option<&str>,
+    ) -> Result<PlaybackInfo, ProviderError> {
+        self.resolve_playback_with_options(
+            item_id,
+            media_source_id,
+            &PlaybackResolveOptions::default(),
+        )
+        .await
+    }
+
+    async fn resolve_playback_with_options(
+        &self,
+        item_id: &str,
         _media_source_id: Option<&str>,
+        opts: &PlaybackResolveOptions,
     ) -> Result<PlaybackInfo, ProviderError> {
         let data = self
             .post_json("/v/api/v1/play/info", &json!({ "item_guid": item_id }))
@@ -499,14 +514,19 @@ impl MediaProvider for FnosProvider {
 
         let base_headers = self.subtitle_headers();
         let no_redirect = self.pool.no_redirect_client_for_server(&self.server)?;
-        let resolved = StrmResolver::resolve_stream_url(&no_redirect, &raw_url, &base_headers)
-            .await
-            .unwrap_or(beaver_net::ResolvedStream {
-                final_url: raw_url,
-                http_headers: base_headers.clone(),
-                redirected: false,
-                cross_origin: false,
-            });
+        let resolved = StrmResolver::resolve_stream_url_with_policy(
+            &no_redirect,
+            &raw_url,
+            &base_headers,
+            opts.strip_cross_origin_token,
+        )
+        .await
+        .unwrap_or(beaver_net::ResolvedStream {
+            final_url: raw_url,
+            http_headers: base_headers.clone(),
+            redirected: false,
+            cross_origin: false,
+        });
 
         // 飞牛外挂字幕独立携带 Authorization / Cookie / X-Trim-Client Header
         let sub_headers = self.subtitle_headers();
@@ -550,6 +570,8 @@ impl MediaProvider for FnosProvider {
             media_url: resolved.final_url,
             http_headers: resolved.http_headers,
             is_strm_redirect: resolved.redirected,
+            is_transcoding: false,
+            active_quality: PlaybackQuality::Original,
             external_subtitles,
             start_position_sec: first_f64(&data, &["ts", "position_sec"]).unwrap_or(0.0),
             route_id: self.route_id.clone(),

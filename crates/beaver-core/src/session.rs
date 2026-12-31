@@ -4,7 +4,9 @@ use uuid::Uuid;
 use crate::config::{
     Anime4kPreset, HdrMode, SkipMarkerMode, SubtitleStylePreset, VideoBackend, VideoOutputDriver,
 };
-use crate::media::{ChapterInfo, ExternalSubtitleTrack, SkipSegment, TrickplayInfo};
+use crate::media::{
+    ChapterInfo, ExternalSubtitleTrack, PlaybackQuality, SkipSegment, TrickplayInfo,
+};
 
 /// 播放器内选集抽屉使用的轻量剧集摘要
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -44,6 +46,10 @@ pub struct PlaySessionPayload {
     pub start_position_sec: f64,
     #[serde(default)]
     pub hdr_mode: HdrMode,
+    #[serde(default)]
+    pub playback_quality: PlaybackQuality,
+    #[serde(default)]
+    pub is_transcoding: bool,
     #[serde(default)]
     pub video_backend: VideoBackend,
     #[serde(default)]
@@ -239,6 +245,8 @@ impl PlaySessionPayload {
             http_headers: Vec::new(),
             start_position_sec: 0.0,
             hdr_mode: HdrMode::AutoPassthrough,
+            playback_quality: PlaybackQuality::Original,
+            is_transcoding: false,
             video_backend: VideoBackend::D3d11,
             anime4k_preset: Anime4kPreset::Off,
             disk_cache_dir: None,
