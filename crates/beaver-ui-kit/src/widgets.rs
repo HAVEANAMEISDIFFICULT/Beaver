@@ -141,7 +141,7 @@ pub fn shimmer_light_overlay(phase: f32) -> impl IntoElement {
             let travel_end = x0 + w + slant;
             let beam_left = travel_start + (travel_end - travel_start) * t;
 
-            const STRIPS: usize = 14;
+            const STRIPS: usize = 5;
             let strip_w = beam_w / STRIPS as f32;
             for i in 0..STRIPS {
                 let u = (i as f32 + 0.5) / STRIPS as f32;

@@ -1462,20 +1462,20 @@ impl EmbyFamilyClient {
         let is_episode = kind == MediaKind::Episode;
         let poster_url = own_primary_tag
             .map(|tag| {
-                // 单集 Primary 即为 16:9 横版剧照截图，使用 720px 与详情页相册缓存复用且 HiDPI 更锐利
-                let width = if is_episode { 720 } else { 420 };
+                // 控制尺寸在 GPUI D3D11 512px 共享纹理图集阈值内，实现海报/剧照合批渲染并减少独立 CreateTexture2D 开销
+                let width = if is_episode { 512 } else { 320 };
                 self.primary_image_url(&dto.id, tag, width)
             })
             .or_else(|| {
                 let sid = dto.series_id.as_deref()?;
                 let tag = dto.series_primary_image_tag.as_deref().filter(|s| !s.is_empty())?;
-                Some(self.primary_image_url(sid, tag, 420))
+                Some(self.primary_image_url(sid, tag, 320))
             });
         // 单集专属 16:9 剧照仅从本集自身图像标签提取，绝不继承整剧竖版海报或共享背景
         let still_url = if is_episode {
             own_primary_tag
-                .map(|tag| self.primary_image_url(&dto.id, tag, 720))
-                .or_else(|| own_thumb_tag.map(|tag| self.thumb_image_url(&dto.id, tag, 720)))
+                .map(|tag| self.primary_image_url(&dto.id, tag, 512))
+                .or_else(|| own_thumb_tag.map(|tag| self.thumb_image_url(&dto.id, tag, 512)))
                 .or_else(|| own_backdrop_tag.map(|tag| self.backdrop_image_url(&dto.id, tag, 960)))
         } else {
             None

@@ -2,7 +2,6 @@ use std::collections::HashSet;
 use std::time::Instant;
 
 use beaver_core::{DetailTitleStyle, MediaItem, MediaKind, MediaLibrary, SeriesClickAction};
-use beaver_provider::HomeFeed;
 use beaver_ui_kit::{
     CANVAS_BG_RGBA, GTV_TEXT_PRIMARY_RGBA, GTV_TEXT_SECONDARY_RGBA, cinematic_loading_view,
     default_backdrop_placeholder, empty_state_card, fallback_palette_for_title,
@@ -181,7 +180,7 @@ pub fn render_home(
     window: &mut Window,
     cx: &mut Context<BeaverAppView>,
 ) -> impl IntoElement {
-    let feed: HomeFeed = view.home_feed.clone();
+    let feed = std::sync::Arc::clone(&view.home_feed);
 
     // 无服务器时的引导页
     if view.servers.is_empty() {
@@ -224,8 +223,12 @@ pub fn render_home(
     let page_handle = view.scroll_handle_for("page:home");
     let page_wheel_handle = page_handle.clone();
     // 垂直滚动时的背景纵深视差（0.70x 相对页面滚动速度 → 向下补偿 0.30x）
-    let scrolled_y = (-f32::from(page_handle.offset().y)).clamp(0.0, hero_height);
+    let raw_scroll_y = (-f32::from(page_handle.offset().y)).max(0.0);
+    let scrolled_y = raw_scroll_y.clamp(0.0, hero_height);
     let parallax_y = scrolled_y * 0.30;
+    let vis_top = raw_scroll_y - 520.0;
+    let vis_bottom = raw_scroll_y + vh + 640.0;
+    let hero_offscreen = raw_scroll_y > hero_height + 240.0;
 
     let filter_tokens = view.app_settings.recommend_filter_tokens();
     let matches_filter = |item: &MediaItem| -> bool {
@@ -268,7 +271,15 @@ pub fn render_home(
     let shimmer_phase = view.current_shimmer_phase();
     let hero_frame = view.hero_motion.sample(active_idx, banner_count, vw, now);
 
-    let hero_el = if banner_count > 0 {
+    let hero_el = if banner_count > 0 && hero_offscreen {
+        // Hero 已完全滑出视口缓冲外：仅保留等高占位，跳过图片预热与全子树重排
+        div()
+            .w_full()
+            .h(px(hero_height))
+            .flex_shrink_0()
+            .bg(rgba(CANVAS_BG_RGBA))
+            .into_any_element()
+    } else if banner_count > 0 {
         // 预热前后相邻 Hero 图并提取色板，保证滑动与切换零闪烁
         if banner_count > 1 {
             let next_item = &banners[(active_idx + 1) % banner_count];
@@ -628,8 +639,27 @@ pub fn render_home(
         );
     }
 
+    // 首页纵向视口虚拟化参数（固定行高避免占位切换引起总滚动高度抖动）
+    const ROW_GAP: f32 = 28.0;
+    const RESUME_ROW_H: f32 = 262.0;
+    const FEATURED_ROW_H: f32 = 276.0;
+    const LIBRARY_ROW_H: f32 = 358.0;
+    let hero_total_h = if banner_count > 0 { hero_height } else { 90.0 };
+    let warnings_h = if feed.warnings.is_empty() {
+        0.0
+    } else {
+        feed.warnings.len() as f32 * (38.0 + ROW_GAP)
+    };
+    let mut cursor_y = hero_total_h + warnings_h;
+
     // 1. 「继续观看」16:9 大横卡
     if !view.app_settings.hide_continue_watching && !feed.resume_items.is_empty() {
+        let row_top = cursor_y;
+        let row_bottom = row_top + RESUME_ROW_H;
+        cursor_y = row_bottom + ROW_GAP;
+        if row_bottom < vis_top || row_top > vis_bottom {
+            rows_col = rows_col.child(div().w_full().h(px(RESUME_ROW_H)).flex_shrink_0());
+        } else {
         let resume_handle = view.scroll_handle_for("row:resume");
         let resume_wheel_h = resume_handle.clone();
         let resume_left_h = resume_handle.clone();
@@ -715,6 +745,7 @@ pub fn render_home(
         rows_col = rows_col.child(
             v_flex()
                 .w_full()
+                .h(px(RESUME_ROW_H))
                 .min_w_0()
                 .flex_shrink_0()
                 .gap_2p5()
@@ -774,6 +805,7 @@ pub fn render_home(
                         }),
                 ),
         );
+        }
     }
 
     // 2. 「为你精选」16:9 Google TV 招牌精选大横卡（去重聚合最多 10 部，遵守每日推荐过滤）
@@ -792,6 +824,12 @@ pub fn render_home(
     }
 
     if !view.app_settings.hide_daily_recommend && !featured_items.is_empty() {
+        let row_top = cursor_y;
+        let row_bottom = row_top + FEATURED_ROW_H;
+        cursor_y = row_bottom + ROW_GAP;
+        if row_bottom < vis_top || row_top > vis_bottom {
+            rows_col = rows_col.child(div().w_full().h(px(FEATURED_ROW_H)).flex_shrink_0());
+        } else {
         let feat_handle = view.scroll_handle_for("row:featured");
         let feat_wheel_h = feat_handle.clone();
         let feat_left_h = feat_handle.clone();
@@ -873,6 +911,7 @@ pub fn render_home(
         rows_col = rows_col.child(
             v_flex()
                 .w_full()
+                .h(px(FEATURED_ROW_H))
                 .min_w_0()
                 .flex_shrink_0()
                 .gap_2p5()
@@ -932,6 +971,7 @@ pub fn render_home(
                         }),
                 ),
         );
+        }
     }
 
     // 3. 各类型分类横排行（2:3 大圆角竖海报 + 2px 亮白 Focus Ring）
@@ -942,6 +982,13 @@ pub fn render_home(
         &feed.latest_by_library
     };
     for (lib, items) in visible_libs {
+        let row_top = cursor_y;
+        let row_bottom = row_top + LIBRARY_ROW_H;
+        cursor_y = row_bottom + ROW_GAP;
+        if row_bottom < vis_top || row_top > vis_bottom {
+            rows_col = rows_col.child(div().w_full().h(px(LIBRARY_ROW_H)).flex_shrink_0());
+            continue;
+        }
         let row_key = format!("row:{}", lib.id);
         let handle = view.scroll_handle_for(&row_key);
         let handle_wheel = handle.clone();
@@ -1059,6 +1106,7 @@ pub fn render_home(
         rows_col = rows_col.child(
             v_flex()
                 .w_full()
+                .h(px(LIBRARY_ROW_H))
                 .min_w_0()
                 .flex_shrink_0()
                 .gap_2p5()

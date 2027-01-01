@@ -1,6 +1,6 @@
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -14,7 +14,8 @@ use crate::hero_blur::{
     CANVAS_BG_RGB, build_cropped_avatar_png, build_hero_progressive_blur,
 };
 
-const MAX_MEMORY_ENTRIES: usize = 320;
+const MAX_MEMORY_ENTRIES: usize = 2048;
+const LRU_EVICT_BATCH: usize = 256;
 const FAILED_RETRY_COOLDOWN: Duration = Duration::from_secs(60);
 const HERO_BLUR_CACHE_PREFIX: &str = "hero_blur_v1::";
 const AVATAR_CIRCLE_CACHE_PREFIX: &str = "avatar_circle_v1::";
@@ -27,34 +28,71 @@ pub struct ImageEntry {
 }
 
 struct LoaderInner {
-    entries: HashMap<String, ImageEntry>,
-    order: VecDeque<String>,
-    inflight: HashSet<String>,
+    /// 键 → `(缓存项, 最近访问序号)`，实现 O(1) 访问续期与批量真 LRU 淘汰
+    entries: HashMap<String, (ImageEntry, u64)>,
+    access_seq: u64,
+    /// 后台磁盘探测 / 取色进行中（UI 仅按需驱动刷新，不触发流光动画避免已缓存图闪烁）
+    disk_probing: HashSet<String>,
+    /// 真正 HTTP 下载或图像预处理进行中（驱动流光动画与按需刷新）
+    downloading: HashSet<String>,
     /// 记录近期下载/处理失败的键与时间戳，避免失败图片长期闪烁流光或高频重试
     failed: HashMap<String, Instant>,
+    max_entries: usize,
+    evict_batch: usize,
 }
 
 impl LoaderInner {
+    fn next_seq(&mut self) -> u64 {
+        self.access_seq = self.access_seq.wrapping_add(1);
+        self.access_seq
+    }
+
+    fn get(&mut self, key: &str) -> Option<ImageEntry> {
+        let seq = self.next_seq();
+        let val = self.entries.get_mut(key)?;
+        val.1 = seq;
+        Some(val.0.clone())
+    }
+
     fn insert(&mut self, key: String, entry: ImageEntry) {
-        if !self.entries.contains_key(&key) {
-            if self.order.len() >= MAX_MEMORY_ENTRIES
-                && let Some(oldest) = self.order.pop_front()
-            {
-                self.entries.remove(&oldest);
-            }
-            self.order.push_back(key.clone());
+        let seq = self.next_seq();
+        if let Some(slot) = self.entries.get_mut(&key) {
+            *slot = (entry, seq);
+            return;
         }
-        self.entries.insert(key, entry);
+        if self.entries.len() >= self.max_entries {
+            self.evict_lru();
+        }
+        self.entries.insert(key, (entry, seq));
+    }
+
+    fn evict_lru(&mut self) {
+        let target = self.evict_batch.min(self.entries.len());
+        if target == 0 {
+            return;
+        }
+        let mut keys_by_age: Vec<(u64, String)> = self
+            .entries
+            .iter()
+            .map(|(k, (_, seq))| (*seq, k.clone()))
+            .collect();
+        if target < keys_by_age.len() {
+            keys_by_age.select_nth_unstable_by_key(target, |(seq, _)| *seq);
+        }
+        for (_, k) in keys_by_age.into_iter().take(target) {
+            self.entries.remove(&k);
+        }
     }
 }
 
-/// 受限内存 + 磁盘 LRU + TTL 过期 + 按服务器代理分流的异步图片加载器（含 Hero 向下渐进模糊）
+/// 受限真 LRU 内存 + 异步磁盘探测 + TTL 过期 + 按服务器代理分流的异步图片加载器
 #[derive(Clone)]
 pub struct PosterImageLoader {
     disk_cache: Arc<ImageDiskCache>,
     http_pool: HttpClientPool,
     runtime: tokio::runtime::Handle,
     ttl_days: Arc<AtomicU32>,
+    completed_gen: Arc<AtomicU64>,
     inner: Arc<Mutex<LoaderInner>>,
 }
 
@@ -69,13 +107,22 @@ impl PosterImageLoader {
             http_pool,
             runtime,
             ttl_days: Arc::new(AtomicU32::new(30)),
+            completed_gen: Arc::new(AtomicU64::new(0)),
             inner: Arc::new(Mutex::new(LoaderInner {
                 entries: HashMap::new(),
-                order: VecDeque::new(),
-                inflight: HashSet::new(),
+                access_seq: 0,
+                disk_probing: HashSet::new(),
+                downloading: HashSet::new(),
                 failed: HashMap::new(),
+                max_entries: MAX_MEMORY_ENTRIES,
+                evict_batch: LRU_EVICT_BATCH,
             })),
         }
+    }
+
+    /// 每次有异步探测、下载、预处理或色板提取完成时递增，供 UI 轮询按需刷新
+    pub fn completed_generation(&self) -> u64 {
+        self.completed_gen.load(Ordering::Relaxed)
     }
 
     /// 更新图片缓存 TTL（`0` 表示永不过期）
@@ -87,27 +134,27 @@ impl PosterImageLoader {
     pub fn clear_memory_cache(&self) {
         if let Ok(mut guard) = self.inner.lock() {
             guard.entries.clear();
-            guard.order.clear();
             guard.failed.clear();
         }
+        self.completed_gen.fetch_add(1, Ordering::Relaxed);
     }
 
-    /// 是否存在仍在下载/处理中的图片请求（用于驱动流光动画按需请求帧）
+    /// 是否存在仍在磁盘探测或网络下载中的图片请求（用于按需驱动帧刷新）
     pub fn has_inflight(&self) -> bool {
         self.inner
             .lock()
-            .map(|guard| !guard.inflight.is_empty())
+            .map(|guard| !guard.downloading.is_empty() || !guard.disk_probing.is_empty())
             .unwrap_or(false)
     }
 
-    /// 判断指定图片 URL 是否正在异步加载中
+    /// 判断指定图片 URL 是否正在网络下载中（磁盘探测阶段不触发流光动画，避免闪烁）
     pub fn is_loading(&self, url: &str) -> bool {
         if url.trim().is_empty() {
             return false;
         }
         self.inner
             .lock()
-            .map(|guard| guard.inflight.contains(url))
+            .map(|guard| guard.downloading.contains(url))
             .unwrap_or(false)
     }
 
@@ -124,42 +171,40 @@ impl PosterImageLoader {
         let avatar_key = format!("{prefix}{url}");
         self.inner
             .lock()
-            .map(|guard| guard.inflight.contains(&avatar_key))
+            .map(|guard| guard.downloading.contains(&avatar_key))
             .unwrap_or(false)
     }
 
-    fn is_recently_failed(&self, key: &str) -> bool {
+    /// 纯内存 LRU 查询（绝不在 UI 渲染线程执行同步磁盘 syscall）
+    pub fn get_cached(&self, cache_key: &str) -> Option<ImageEntry> {
+        self.inner
+            .lock()
+            .ok()
+            .and_then(|mut guard| guard.get(cache_key))
+    }
+
+    /// 若未处于冷却/探测/下载状态，则标记为后台磁盘探测开始
+    fn try_begin_probe(&self, key: &str) -> bool {
         let Ok(mut guard) = self.inner.lock() else {
             return false;
         };
         if let Some(&failed_at) = guard.failed.get(key) {
             if failed_at.elapsed() < FAILED_RETRY_COOLDOWN {
-                return true;
+                return false;
             }
             guard.failed.remove(key);
         }
-        false
+        if guard.downloading.contains(key) || guard.disk_probing.contains(key) {
+            return false;
+        }
+        guard.disk_probing.insert(key.to_string())
     }
 
-    /// 立即尝试读取已缓存路径与色板（命中零 IO 阻塞）
-    pub fn get_cached(&self, cache_key: &str) -> Option<ImageEntry> {
-        if let Ok(guard) = self.inner.lock()
-            && let Some(entry) = guard.entries.get(cache_key)
-        {
-            return Some(entry.clone());
+    fn transition_probe_to_download(&self, key: &str) {
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.disk_probing.remove(key);
+            guard.downloading.insert(key.to_string());
         }
-        let ttl_days = self.ttl_days.load(Ordering::Relaxed);
-        if let Some(path) = self.disk_cache.get_cached_path_with_ttl(cache_key, ttl_days) {
-            let entry = ImageEntry {
-                path,
-                palette: None,
-            };
-            if let Ok(mut guard) = self.inner.lock() {
-                guard.insert(cache_key.to_string(), entry.clone());
-            }
-            return Some(entry);
-        }
-        None
     }
 
     /// 请求普通图片（海报 / Logo）
@@ -180,16 +225,49 @@ impl PosterImageLoader {
             return Some(entry);
         }
 
-        if self.is_recently_failed(&url) || !self.mark_inflight(&url) {
+        if !self.try_begin_probe(&url) {
             return None;
         }
 
         let disk = Arc::clone(&self.disk_cache);
         let pool = self.http_pool.clone();
         let inner = Arc::clone(&self.inner);
+        let completed_gen = Arc::clone(&self.completed_gen);
         let url_c = url.clone();
+        let ttl_days = self.ttl_days.load(Ordering::Relaxed);
+        let loader_self = self.clone();
 
         self.runtime.spawn(async move {
+            // 第一阶段：在阻塞线程池探测本地磁盘缓存（若命中并需要色板，顺便读取并提取）
+            let disk_for_probe = Arc::clone(&disk);
+            let url_for_probe = url_c.clone();
+            let probe_res = tokio::task::spawn_blocking(move || {
+                let path = disk_for_probe.get_cached_path_with_ttl(&url_for_probe, ttl_days)?;
+                let palette = if extract_palette {
+                    std::fs::read(&path)
+                        .ok()
+                        .and_then(|b| extract_palette_from_bytes(&b))
+                } else {
+                    None
+                };
+                Some(ImageEntry { path, palette })
+            })
+            .await
+            .ok()
+            .flatten();
+
+            if let Some(entry) = probe_res {
+                if let Ok(mut guard) = inner.lock() {
+                    guard.disk_probing.remove(&url_c);
+                    guard.failed.remove(&url_c);
+                    guard.insert(url_c, entry);
+                }
+                completed_gen.fetch_add(1, Ordering::Relaxed);
+                return;
+            }
+
+            // 第二阶段：磁盘未命中，转入真正的网络下载状态
+            loader_self.transition_probe_to_download(&url_c);
             let res = async {
                 let client = pool.get_or_build(proxy_mode, custom_proxy.as_deref(), true)?;
                 let resp = client.get(&url_c).send().await?;
@@ -197,18 +275,24 @@ impl PosterImageLoader {
                     return Err(format!("HTTP {}", resp.status().as_u16()).into());
                 }
                 let bytes = resp.bytes().await?;
-                let path = disk.put_bytes(&url_c, &bytes)?;
-                let palette = if extract_palette {
-                    extract_palette_from_bytes(&bytes)
-                } else {
-                    None
-                };
-                Ok::<_, Box<dyn std::error::Error + Send + Sync>>(ImageEntry { path, palette })
+                let disk_w = Arc::clone(&disk);
+                let url_w = url_c.clone();
+                let entry = tokio::task::spawn_blocking(move || {
+                    let path = disk_w.put_bytes(&url_w, &bytes)?;
+                    let palette = if extract_palette {
+                        extract_palette_from_bytes(&bytes)
+                    } else {
+                        None
+                    };
+                    Ok::<_, Box<dyn std::error::Error + Send + Sync>>(ImageEntry { path, palette })
+                })
+                .await??;
+                Ok::<_, Box<dyn std::error::Error + Send + Sync>>(entry)
             }
             .await;
 
             if let Ok(mut guard) = inner.lock() {
-                guard.inflight.remove(&url_c);
+                guard.downloading.remove(&url_c);
                 match res {
                     Ok(entry) => {
                         guard.failed.remove(&url_c);
@@ -220,6 +304,7 @@ impl PosterImageLoader {
                     }
                 }
             }
+            completed_gen.fetch_add(1, Ordering::Relaxed);
         });
 
         None
@@ -240,21 +325,59 @@ impl PosterImageLoader {
             return Some(entry);
         }
 
-        if self.is_recently_failed(&blurred_key) || !self.mark_inflight(&blurred_key) {
+        if !self.try_begin_probe(&blurred_key) {
             return None;
         }
 
         let disk = Arc::clone(&self.disk_cache);
         let pool = self.http_pool.clone();
         let inner = Arc::clone(&self.inner);
+        let completed_gen = Arc::clone(&self.completed_gen);
         let url_c = url.clone();
         let key_c = blurred_key.clone();
         let ttl_days = self.ttl_days.load(Ordering::Relaxed);
+        let loader_self = self.clone();
 
         self.runtime.spawn(async move {
+            let disk_p = Arc::clone(&disk);
+            let key_p = key_c.clone();
+            let cached_blur = tokio::task::spawn_blocking(move || {
+                disk_p.get_cached_path_with_ttl(&key_p, ttl_days)
+            })
+            .await
+            .ok()
+            .flatten();
+
+            if let Some(path) = cached_blur {
+                if let Ok(mut guard) = inner.lock() {
+                    guard.disk_probing.remove(&key_c);
+                    guard.failed.remove(&key_c);
+                    guard.insert(
+                        key_c,
+                        ImageEntry {
+                            path,
+                            palette: None,
+                        },
+                    );
+                }
+                completed_gen.fetch_add(1, Ordering::Relaxed);
+                return;
+            }
+
+            loader_self.transition_probe_to_download(&key_c);
             let res = async {
-                let raw_bytes = if let Some(cached_raw) = disk.get_cached_path_with_ttl(&url_c, ttl_days) {
-                    std::fs::read(&cached_raw)?
+                let disk_raw = Arc::clone(&disk);
+                let url_raw = url_c.clone();
+                let raw_cached = tokio::task::spawn_blocking(move || {
+                    let p = disk_raw.get_cached_path_with_ttl(&url_raw, ttl_days)?;
+                    std::fs::read(&p).ok()
+                })
+                .await
+                .ok()
+                .flatten();
+
+                let raw_bytes = if let Some(b) = raw_cached {
+                    b
                 } else {
                     let client = pool.get_or_build(proxy_mode, custom_proxy.as_deref(), true)?;
                     let resp = client.get(&url_c).send().await?;
@@ -283,18 +406,19 @@ impl PosterImageLoader {
             .await;
 
             if let Ok(mut guard) = inner.lock() {
-                guard.inflight.remove(&key_c);
+                guard.downloading.remove(&key_c);
                 match res {
                     Ok(entry) => {
                         guard.failed.remove(&key_c);
                         guard.insert(key_c, entry);
                     }
                     Err(e) => {
-                        guard.failed.insert(key_c, Instant::now());
+                        guard.failed.insert(key_c.clone(), Instant::now());
                         debug!("Hero 渐进模糊图生成失败 {url_c}: {e}");
                     }
                 }
             }
+            completed_gen.fetch_add(1, Ordering::Relaxed);
         });
 
         None
@@ -321,21 +445,59 @@ impl PosterImageLoader {
             return Some(entry);
         }
 
-        if self.is_recently_failed(&avatar_key) || !self.mark_inflight(&avatar_key) {
+        if !self.try_begin_probe(&avatar_key) {
             return None;
         }
 
         let disk = Arc::clone(&self.disk_cache);
         let pool = self.http_pool.clone();
         let inner = Arc::clone(&self.inner);
+        let completed_gen = Arc::clone(&self.completed_gen);
         let url_c = url.clone();
         let key_c = avatar_key.clone();
         let ttl_days = self.ttl_days.load(Ordering::Relaxed);
+        let loader_self = self.clone();
 
         self.runtime.spawn(async move {
+            let disk_p = Arc::clone(&disk);
+            let key_p = key_c.clone();
+            let cached_avatar = tokio::task::spawn_blocking(move || {
+                disk_p.get_cached_path_with_ttl(&key_p, ttl_days)
+            })
+            .await
+            .ok()
+            .flatten();
+
+            if let Some(path) = cached_avatar {
+                if let Ok(mut guard) = inner.lock() {
+                    guard.disk_probing.remove(&key_c);
+                    guard.failed.remove(&key_c);
+                    guard.insert(
+                        key_c,
+                        ImageEntry {
+                            path,
+                            palette: None,
+                        },
+                    );
+                }
+                completed_gen.fetch_add(1, Ordering::Relaxed);
+                return;
+            }
+
+            loader_self.transition_probe_to_download(&key_c);
             let res = async {
-                let raw_bytes = if let Some(cached_raw) = disk.get_cached_path_with_ttl(&url_c, ttl_days) {
-                    std::fs::read(&cached_raw)?
+                let disk_raw = Arc::clone(&disk);
+                let url_raw = url_c.clone();
+                let raw_cached = tokio::task::spawn_blocking(move || {
+                    let p = disk_raw.get_cached_path_with_ttl(&url_raw, ttl_days)?;
+                    std::fs::read(&p).ok()
+                })
+                .await
+                .ok()
+                .flatten();
+
+                let raw_bytes = if let Some(b) = raw_cached {
+                    b
                 } else {
                     let client = pool.get_or_build(proxy_mode, custom_proxy.as_deref(), true)?;
                     let resp = client.get(&url_c).send().await?;
@@ -366,47 +528,42 @@ impl PosterImageLoader {
             .await;
 
             if let Ok(mut guard) = inner.lock() {
-                guard.inflight.remove(&key_c);
+                guard.downloading.remove(&key_c);
                 match res {
                     Ok(entry) => {
                         guard.failed.remove(&key_c);
                         guard.insert(key_c, entry);
                     }
                     Err(e) => {
-                        guard.failed.insert(key_c, Instant::now());
+                        guard.failed.insert(key_c.clone(), Instant::now());
                         debug!("演职员头像预处理失败 {url_c}: {e}");
                     }
                 }
             }
+            completed_gen.fetch_add(1, Ordering::Relaxed);
         });
 
         None
     }
 
-    fn mark_inflight(&self, key: &str) -> bool {
-        if let Ok(mut guard) = self.inner.lock() {
-            guard.inflight.insert(key.to_string())
-        } else {
-            false
-        }
-    }
-
     fn spawn_palette_extract(&self, url: String, path: PathBuf) {
-        let inflight_key = format!("pal:{url}");
-        if !self.mark_inflight(&inflight_key) {
+        let probe_key = format!("pal:{url}");
+        if !self.try_begin_probe(&probe_key) {
             return;
         }
         let inner = Arc::clone(&self.inner);
+        let completed_gen = Arc::clone(&self.completed_gen);
         self.runtime.spawn_blocking(move || {
             let pal = std::fs::read(&path)
                 .ok()
                 .and_then(|b| extract_palette_from_bytes(&b));
             if let Ok(mut guard) = inner.lock() {
-                guard.inflight.remove(&inflight_key);
+                guard.disk_probing.remove(&probe_key);
                 if pal.is_some() {
                     guard.insert(url, ImageEntry { path, palette: pal });
                 }
             }
+            completed_gen.fetch_add(1, Ordering::Relaxed);
         });
     }
 }
@@ -415,24 +572,55 @@ impl PosterImageLoader {
 mod tests {
     use super::*;
 
+    fn is_recently_failed(loader: &PosterImageLoader, key: &str) -> bool {
+        let Ok(mut guard) = loader.inner.lock() else {
+            return false;
+        };
+        if let Some(&failed_at) = guard.failed.get(key) {
+            if failed_at.elapsed() < FAILED_RETRY_COOLDOWN {
+                return true;
+            }
+            guard.failed.remove(key);
+        }
+        false
+    }
+
+    fn mark_downloading_for_test(loader: &PosterImageLoader, key: &str) -> bool {
+        loader
+            .inner
+            .lock()
+            .unwrap()
+            .downloading
+            .insert(key.to_string())
+    }
+
     #[test]
     fn tracks_inflight_and_failed_cooldown() {
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .unwrap();
-        let tmp = std::env::temp_dir().join(format!("beaver_img_loader_test_{}", std::process::id()));
+        let tmp =
+            std::env::temp_dir().join(format!("beaver_img_loader_test_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         let cache = Arc::new(ImageDiskCache::open(&tmp).unwrap());
         let loader = PosterImageLoader::new(cache, HttpClientPool::new(), rt.handle().clone());
 
         assert!(!loader.has_inflight());
         assert!(!loader.is_loading("https://example.com/a.jpg"));
-        assert!(loader.mark_inflight("https://example.com/a.jpg"));
+        assert!(loader.try_begin_probe("https://example.com/probe.jpg"));
+        assert!(loader.has_inflight());
+        // 磁盘探测阶段不触发流光动画
+        assert!(!loader.is_loading("https://example.com/probe.jpg"));
+
+        assert!(mark_downloading_for_test(&loader, "https://example.com/a.jpg"));
         assert!(loader.has_inflight());
         assert!(loader.is_loading("https://example.com/a.jpg"));
         assert!(!loader.is_avatar_loading("https://example.com/a.jpg", true));
-        assert!(loader.mark_inflight(&format!("{AVATAR_CIRCLE_CACHE_PREFIX}https://example.com/p.jpg")));
+        assert!(mark_downloading_for_test(
+            &loader,
+            &format!("{AVATAR_CIRCLE_CACHE_PREFIX}https://example.com/p.jpg")
+        ));
         assert!(loader.is_avatar_loading("https://example.com/p.jpg", true));
 
         // 近期失败键处于冷却期，过期后自动解除
@@ -444,11 +632,76 @@ mod tests {
                 Instant::now() - FAILED_RETRY_COOLDOWN - Duration::from_secs(1),
             );
         }
-        assert!(loader.is_recently_failed("https://example.com/fail.jpg"));
-        assert!(!loader.is_recently_failed("https://example.com/old.jpg"));
+        assert!(is_recently_failed(&loader, "https://example.com/fail.jpg"));
+        assert!(!is_recently_failed(&loader, "https://example.com/old.jpg"));
 
         loader.clear_memory_cache();
-        assert!(!loader.is_recently_failed("https://example.com/fail.jpg"));
+        assert!(!is_recently_failed(&loader, "https://example.com/fail.jpg"));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn lru_evicts_least_recently_used_entry() {
+        let mut inner = LoaderInner {
+            entries: HashMap::new(),
+            access_seq: 0,
+            disk_probing: HashSet::new(),
+            downloading: HashSet::new(),
+            failed: HashMap::new(),
+            max_entries: 3,
+            evict_batch: 1,
+        };
+        let mk = |name: &str| ImageEntry {
+            path: PathBuf::from(name),
+            palette: None,
+        };
+        inner.insert("a".into(), mk("a"));
+        inner.insert("b".into(), mk("b"));
+        inner.insert("c".into(), mk("c"));
+        // 续期 "a"，使 "b" 成为最久未访问项
+        assert!(inner.get("a").is_some());
+        inner.insert("d".into(), mk("d"));
+
+        assert!(inner.get("a").is_some(), "最近访问的 a 应被保留");
+        assert!(inner.get("b").is_none(), "最久未访问的 b 应被淘汰");
+        assert!(inner.get("c").is_some());
+        assert!(inner.get("d").is_some());
+    }
+
+    #[tokio::test]
+    async fn request_image_resolves_disk_cache_async_and_bumps_generation() {
+        let tmp = std::env::temp_dir().join(format!(
+            "beaver_img_loader_async_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let cache = Arc::new(ImageDiskCache::open(&tmp).unwrap());
+        let url = "https://example.com/cached.jpg".to_string();
+        cache.put_bytes(&url, b"fake-jpeg-bytes").unwrap();
+
+        let loader = PosterImageLoader::new(
+            cache,
+            HttpClientPool::new(),
+            tokio::runtime::Handle::current(),
+        );
+        let gen0 = loader.completed_generation();
+        // 首次纯内存未命中返回 None，并异步启动磁盘探测
+        assert!(loader.request_image(url.clone(), ProxyMode::Direct, None, false).is_none());
+        assert!(!loader.is_loading(&url));
+
+        for _ in 0..50 {
+            if loader.completed_generation() > gen0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(loader.completed_generation() > gen0);
+        let entry = loader.get_cached(&url).expect("应已异步回填内存 LRU");
+        assert!(entry.path.is_file());
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

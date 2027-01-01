@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use beaver_core::{ItemSortBy, MediaItem};
+use beaver_core::ItemSortBy;
 use beaver_ui_kit::{
     CANVAS_BG_RGBA, GTV_TEXT_PRIMARY_RGBA, GTV_TEXT_SECONDARY_RGBA, chip_button,
     cinematic_loading_view, empty_state_card, fallback_palette_for_title, gtv_primary_pill_btn,
@@ -45,11 +45,11 @@ pub fn render_library(
         return cinematic_loading_view(pal.ambient_glow_rgba, view.current_spin_phase())
             .into_any_element();
     }
-    let base_items: Vec<MediaItem> = view.library_items.clone();
+    let all_items = std::sync::Arc::clone(&view.library_items);
 
     // 汇总候选类型（优先当前列表实际出现的类型，补充常用兜底类型，确保已选中项始终可见）
     let mut genre_options: Vec<String> = Vec::new();
-    for item in &base_items {
+    for item in all_items.iter() {
         for g in &item.genres {
             if !genre_options.iter().any(|x| x == g) && genre_options.len() < 10 {
                 genre_options.push(g.clone());
@@ -69,7 +69,7 @@ pub fn render_library(
 
     // 汇总候选年份（按降序排列，确保已选中年份始终可见）
     let mut year_set: BTreeSet<i32> = DEFAULT_YEARS.iter().copied().collect();
-    for item in &base_items {
+    for item in all_items.iter() {
         if let Some(y) = item.year {
             year_set.insert(y);
         }
@@ -79,19 +79,23 @@ pub fn render_library(
     }
     let year_options: Vec<i32> = year_set.into_iter().rev().take(10).collect();
 
-    let mut items = base_items;
-    if view.library_query.only_unplayed {
-        items.retain(|i| !i.played);
-    }
+    // 使用索引列表避免滚动每帧深拷贝数百个 MediaItem
+    let only_unplayed = view.library_query.only_unplayed;
+    let visible_indices: Vec<usize> = all_items
+        .iter()
+        .enumerate()
+        .filter(|(_, i)| !only_unplayed || !i.played)
+        .map(|(idx, _)| idx)
+        .collect();
 
-    let total_display = view.library_total.max(items.len());
+    let total_display = view.library_total.max(visible_indices.len());
 
     // 自适应列数（全宽画布扣除左右 40px 内边距，卡片含 Focus Ring 宽 176px）
     let avail_width = (f32::from(window.viewport_size().width) - 88.0).max(400.0);
     let card_width = 172.0f32;
     let gap = 16.0f32;
     let cols = (((avail_width + gap) / (card_width + 4.0 + gap)).floor() as usize).clamp(2, 10);
-    let row_count = items.len().div_ceil(cols);
+    let row_count = visible_indices.len().div_ceil(cols);
 
     let has_active_filter = view.library_query.genre.is_some()
         || view.library_query.year.is_some()
@@ -233,7 +237,7 @@ pub fn render_library(
     let lib_scroll_handle = view.library_scroll_handle.clone();
     let lib_base_handle = view.library_base_scroll_handle();
 
-    let body = if items.is_empty() {
+    let body = if visible_indices.is_empty() {
         let mut empty = empty_state_card(
             if view.servers.is_empty() {
                 "尚未连接媒体服务器"
@@ -315,10 +319,10 @@ pub fn render_library(
             let mut rows = Vec::with_capacity(range.len());
             for row_idx in range {
                 let start = row_idx * cols;
-                let end = (start + cols).min(items.len());
+                let end = (start + cols).min(visible_indices.len());
                 let mut row_el = h_flex().w_full().gap(px(gap)).pb(px(18.));
-                for idx in start..end {
-                    let item = items[idx].clone();
+                for pos in start..end {
+                    let item = &all_items[visible_indices[pos]];
                     let (poster_path, _) =
                         services.fetch_image(item.poster_url.as_deref(), &item.server_id, false);
                     let card_shimmer = if poster_path.is_none()
@@ -332,8 +336,8 @@ pub fn render_library(
                     let item_click = item.clone();
                     row_el = row_el.child(
                         poster_card(
-                            ElementId::Name(format!("grid-{idx}-{}", item.id).into()),
-                            &item,
+                            ElementId::Name(format!("grid-{pos}-{}", item.id).into()),
+                            item,
                             poster_path,
                             card_shimmer,
                             card_width,

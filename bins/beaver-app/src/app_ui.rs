@@ -158,7 +158,7 @@ pub struct BeaverAppView {
     pub modal_history_items: Vec<beaver_storage::LocalPlayHistory>,
 
     // 首页态
-    pub home_feed: HomeFeed,
+    pub home_feed: Arc<HomeFeed>,
     pub home_loading: bool,
     pub banner_index: usize,
     banner_last_switch: Instant,
@@ -167,7 +167,7 @@ pub struct BeaverAppView {
     pub hero_motion: HeroMotion,
 
     // 聚合页态（按服务器分组：继续播放 / 收藏 / 媒体库）
-    pub aggregate_feed: AggregateFeed,
+    pub aggregate_feed: Arc<AggregateFeed>,
     pub aggregate_loading: bool,
     pub aggregate_tab: AggregateTab,
     pub aggregate_sort_open: bool,
@@ -176,19 +176,21 @@ pub struct BeaverAppView {
     aggregate_req_id: u64,
 
     // 收藏态
-    pub favorite_items: Vec<MediaItem>,
+    pub favorite_items: Arc<Vec<MediaItem>>,
     pub favorite_warnings: Vec<String>,
     pub favorites_loading: bool,
     favorites_loaded_server_id: Option<String>,
     favorites_requested_server_id: Option<String>,
     favorites_loaded_once: bool,
+    pub favorites_scroll_handle: UniformListScrollHandle,
 
     // 媒体库态
     pub library_query: ItemQuery,
-    pub library_items: Vec<MediaItem>,
+    pub library_items: Arc<Vec<MediaItem>>,
     pub library_total: usize,
     pub library_loading: bool,
     pub library_scroll_handle: UniformListScrollHandle,
+    last_image_gen: u64,
 
     // 详情页态
     pub detail_data: Option<MediaDetail>,
@@ -667,8 +669,11 @@ impl BeaverAppView {
                     .timer(Duration::from_millis(120))
                     .await;
                 let res = this.update(cx, |this, cx| {
-                    this.drain_inbox(cx);
+                    let mut dirty = this.drain_inbox(cx);
                     let actions = this.services.supervisor.drain_actions();
+                    if !actions.is_empty() {
+                        dirty = true;
+                    }
                     for action in actions {
                         match action {
                             SupervisorAction::EpisodeDelta(delta) => {
@@ -749,17 +754,19 @@ impl BeaverAppView {
                     {
                         this.search_dirty = false;
                         this.run_search_now(cx);
+                        dirty = true;
                     }
-                    // 7s Hero 封面自动轮播（仅在首页/聚合页、开启自动轮播且非拖拽状态）
+                    // 7s Hero 封面自动轮播（仅在首页、Hero 可见且非拖拽状态，滑离顶部后暂停避免离屏掉帧）
                     if this.app_settings.auto_rotate_hero
                         && matches!(this.route, AppRoute::Home)
                         && !this.hero_motion.is_dragging()
                         && this.banner_last_switch.elapsed() >= Duration::from_secs(7)
                     {
                         let count = this.hero_banner_count();
-                        if count > 1 {
+                        if count > 1 && this.active_page_scroll_y() < 420.0 {
                             let next = (this.banner_index + 1) % count;
                             this.switch_banner_to(next, 1, cx);
+                            dirty = true;
                         } else {
                             this.banner_last_switch = Instant::now();
                         }
@@ -768,6 +775,7 @@ impl BeaverAppView {
                         && ts.elapsed() >= Duration::from_secs(4)
                     {
                         this.toast_msg = None;
+                        dirty = true;
                     }
                     // 非阻塞消费 Windows 系统托盘菜单事件
                     let mut tray_actions = Vec::new();
@@ -775,6 +783,9 @@ impl BeaverAppView {
                         while let Ok(act) = rx.try_recv() {
                             tray_actions.push(act);
                         }
+                    }
+                    if !tray_actions.is_empty() {
+                        dirty = true;
                     }
                     for act in tray_actions {
                         match act {
@@ -804,26 +815,42 @@ impl BeaverAppView {
                     if this.last_player_active && !player_active {
                         this.refresh_cache_stats();
                         this.refresh_server_panel_metadata();
+                        dirty = true;
                     }
                     this.last_player_active = player_active;
 
-                    // 每 30 秒静默重试到期离线同步队列
+                    // 图片异步磁盘探测 / 下载 / 预处理有新完成时按需刷新界面
+                    let img_gen = this.services.image_loader.completed_generation();
+                    if img_gen != this.last_image_gen {
+                        this.last_image_gen = img_gen;
+                        dirty = true;
+                    }
+
+                    // 每 30 秒在后台线程静默检查并重试到期离线同步队列（不在 UI 线程同步查 SQLite）
                     if this.last_sync_flush.elapsed() >= Duration::from_secs(30) {
                         this.last_sync_flush = Instant::now();
-                        if this.services.sync_store.count_outbox().unwrap_or(0) > 0 {
-                            let svc = this.services.sync_service.clone();
-                            let inbox = Arc::clone(&this.inbox);
-                            this.services.runtime.spawn(async move {
+                        let sync_store = this.services.sync_store.clone();
+                        let svc = this.services.sync_service.clone();
+                        let inbox = Arc::clone(&this.inbox);
+                        this.services.runtime.spawn(async move {
+                            let count = tokio::task::spawn_blocking(move || {
+                                sync_store.count_outbox().unwrap_or(0)
+                            })
+                            .await
+                            .unwrap_or(0);
+                            if count > 0 {
                                 let (sent, _) = svc.flush_outbox().await;
                                 if sent > 0
                                     && let Ok(mut q) = inbox.lock()
                                 {
                                     q.push(AsyncEvent::SyncStateChanged);
                                 }
-                            });
-                        }
+                            }
+                        });
                     }
-                    cx.notify();
+                    if dirty {
+                        cx.notify();
+                    }
                 });
                 if res.is_err() {
                     break;
@@ -853,31 +880,33 @@ impl BeaverAppView {
             server_last_watched,
             server_media_counts: HashMap::new(),
             modal_history_items: Vec::new(),
-            home_feed: HomeFeed::default(),
+            home_feed: Arc::new(HomeFeed::default()),
             home_loading: false,
             banner_index: 0,
             banner_last_switch: Instant::now(),
             row_scroll_handles: HashMap::new(),
             smooth_scroll: SmoothScrollManager::new(),
             hero_motion: HeroMotion::new(),
-            aggregate_feed: AggregateFeed::default(),
+            aggregate_feed: Arc::new(AggregateFeed::default()),
             aggregate_loading: false,
             aggregate_tab: AggregateTab::default(),
             aggregate_sort_open: false,
             aggregate_sort_closed_at: None,
             aggregate_hidden_servers: HashSet::new(),
             aggregate_req_id: 0,
-            favorite_items: Vec::new(),
+            favorite_items: Arc::new(Vec::new()),
             favorite_warnings: Vec::new(),
             favorites_loading: false,
             favorites_loaded_server_id: None,
             favorites_requested_server_id: None,
             favorites_loaded_once: false,
+            favorites_scroll_handle: UniformListScrollHandle::new(),
             library_query: ItemQuery::default(),
-            library_items: Vec::new(),
+            library_items: Arc::new(Vec::new()),
             library_total: 0,
             library_loading: false,
             library_scroll_handle: UniformListScrollHandle::new(),
+            last_image_gen: 0,
             detail_data: None,
             detail_series_tree: None,
             detail_loading: false,
@@ -1061,12 +1090,13 @@ impl BeaverAppView {
         Some(self.home_feed.banners[self.banner_index % count].clone())
     }
 
-    fn drain_inbox(&mut self, cx: &mut Context<Self>) {
+    fn drain_inbox(&mut self, cx: &mut Context<Self>) -> bool {
         let events: Vec<AsyncEvent> = self
             .inbox
             .lock()
             .map(|mut q| std::mem::take(&mut *q))
             .unwrap_or_default();
+        let had_events = !events.is_empty();
         for ev in events {
             match ev {
                 AsyncEvent::HomeLoaded {
@@ -1091,7 +1121,7 @@ impl BeaverAppView {
                     } else if !feed.banners.is_empty() && self.banner_index >= feed.banners.len() {
                         self.banner_index = 0;
                     }
-                    self.home_feed = feed;
+                    self.home_feed = Arc::new(feed);
                     if !aggregate_all
                         && let Some(ref sid) = self.selected_server_id
                         && !self.home_feed.libraries.is_empty()
@@ -1119,7 +1149,7 @@ impl BeaverAppView {
                         self.aggregate_loading && self.aggregate_feed.servers.is_empty();
                     self.aggregate_loading = false;
                     self.aggregate_loaded_once = true;
-                    self.aggregate_feed = feed;
+                    self.aggregate_feed = Arc::new(feed);
                     if was_waiting && matches!(self.route, AppRoute::Aggregate) {
                         self.page_transition
                             .trigger(PageTransitionKind::Reveal, Instant::now());
@@ -1138,7 +1168,7 @@ impl BeaverAppView {
                     self.favorites_loading = false;
                     self.favorites_loaded_server_id = server_id;
                     self.favorites_loaded_once = true;
-                    self.favorite_items = items;
+                    self.favorite_items = Arc::new(items);
                     self.favorite_warnings = warnings;
                     if was_waiting && matches!(self.route, AppRoute::Favorites) {
                         self.page_transition
@@ -1161,9 +1191,9 @@ impl BeaverAppView {
                         self.show_toast(format!("加载媒体库失败: {err}"));
                     } else {
                         if append {
-                            self.library_items.extend(items);
+                            Arc::make_mut(&mut self.library_items).extend(items);
                         } else {
-                            self.library_items = items;
+                            self.library_items = Arc::new(items);
                         }
                         self.library_total = total;
                     }
@@ -1323,6 +1353,7 @@ impl BeaverAppView {
                 AsyncEvent::Toast(msg) => self.show_toast(msg),
             }
         }
+        had_events
     }
 
     pub fn show_toast(&mut self, msg: impl Into<String>) {
@@ -1476,9 +1507,9 @@ impl BeaverAppView {
         self.favorites_loaded_once = false;
         if self.servers.is_empty() {
             self.selected_server_id = None;
-            self.home_feed = HomeFeed::default();
+            self.home_feed = Arc::new(HomeFeed::default());
             self.home_feed_cache_key = None;
-            self.aggregate_feed = AggregateFeed::default();
+            self.aggregate_feed = Arc::new(AggregateFeed::default());
         } else {
             let current_valid = self.selected_server_id.as_deref().is_some_and(|id| {
                 self.servers.iter().any(|s| s.id == id && s.enabled)
@@ -1723,7 +1754,7 @@ impl BeaverAppView {
     fn start_home_fetch(&mut self, aggregate_all: bool) {
         let providers = self.services.enabled_providers();
         if providers.is_empty() {
-            self.home_feed = HomeFeed::default();
+            self.home_feed = Arc::new(HomeFeed::default());
             self.home_feed_cache_key = None;
             self.home_loaded_server_id = None;
             self.home_requested_server_id = None;
@@ -1740,7 +1771,7 @@ impl BeaverAppView {
         };
         self.home_requested_server_id = selected.clone();
         let cache_key = format!(
-            "home:v1:agg={aggregate_all}:srv={}",
+            "home:v2:agg={aggregate_all}:srv={}",
             selected.as_deref().unwrap_or("all")
         );
         let use_cache = self.app_settings.data_cache_enabled;
@@ -1756,13 +1787,13 @@ impl BeaverAppView {
                 None
             };
             if let Some(feed) = cached {
-                self.home_feed = feed;
+                self.home_feed = Arc::new(feed);
                 self.home_feed_is_aggregate = aggregate_all;
                 self.home_feed_cache_key = Some(cache_key.clone());
                 self.banner_index = 0;
                 self.banner_last_switch = Instant::now();
             } else {
-                self.home_feed = HomeFeed::default();
+                self.home_feed = Arc::new(HomeFeed::default());
                 self.home_feed_cache_key = Some(cache_key.clone());
                 self.banner_index = 0;
             }
@@ -1789,7 +1820,7 @@ impl BeaverAppView {
     pub fn refresh_aggregate(&mut self, cx: &mut Context<Self>) {
         let providers = self.services.enabled_providers();
         if providers.is_empty() {
-            self.aggregate_feed = AggregateFeed::default();
+            self.aggregate_feed = Arc::new(AggregateFeed::default());
             self.aggregate_loading = false;
             cx.notify();
             return;
@@ -1797,7 +1828,7 @@ impl BeaverAppView {
         self.aggregate_req_id = self.aggregate_req_id.wrapping_add(1);
         let req_id = self.aggregate_req_id;
         self.aggregate_loading = true;
-        let cache_key = "aggregate:v1:all".to_string();
+        let cache_key = "aggregate:v2:all".to_string();
         let use_cache = self.app_settings.data_cache_enabled;
         let ttl_days = self.app_settings.data_cache_ttl_days;
         let data_cache = Arc::clone(&self.services.data_cache);
@@ -1807,7 +1838,7 @@ impl BeaverAppView {
             && let Some(cached) = data_cache.get_json::<AggregateFeed>(&cache_key, ttl_days)
             && !cached.servers.is_empty()
         {
-            self.aggregate_feed = cached;
+            self.aggregate_feed = Arc::new(cached);
         }
 
         let inbox = Arc::clone(&self.inbox);
@@ -1876,20 +1907,23 @@ impl BeaverAppView {
     pub fn refresh_favorites(&mut self, cx: &mut Context<Self>) {
         let providers = self.services.enabled_providers();
         if providers.is_empty() {
-            self.favorite_items.clear();
+            Arc::make_mut(&mut self.favorite_items).clear();
             self.favorites_loading = false;
             self.favorites_loaded_server_id = None;
             self.favorites_requested_server_id = None;
             self.favorites_loaded_once = false;
             return;
         }
+        self.smooth_scroll.cancel("page:favorites");
+        self.favorites_base_scroll_handle()
+            .set_offset(point(px(0.), px(0.)));
         self.favorites_req_id = self.favorites_req_id.wrapping_add(1);
         let req_id = self.favorites_req_id;
         self.favorites_loading = true;
         let selected = self.selected_server_id.clone();
         self.favorites_requested_server_id = selected.clone();
         let cache_key = format!(
-            "favorites:v1:srv={}",
+            "favorites:v2:srv={}",
             selected.as_deref().unwrap_or("all")
         );
         let use_cache = self.app_settings.data_cache_enabled;
@@ -1899,7 +1933,7 @@ impl BeaverAppView {
         if use_cache
             && let Some(cached_items) = data_cache.get_json::<Vec<MediaItem>>(&cache_key, ttl_days)
         {
-            self.favorite_items = cached_items;
+            self.favorite_items = Arc::new(cached_items);
             self.favorite_warnings.clear();
         }
 
@@ -1947,7 +1981,7 @@ impl BeaverAppView {
             limit: 60,
             ..Default::default()
         };
-        self.library_items.clear();
+        Arc::make_mut(&mut self.library_items).clear();
         self.library_total = 0;
         self.library_loading = true;
         self.smooth_scroll.cancel("page:library");
@@ -1987,7 +2021,7 @@ impl BeaverAppView {
         self.library_loading = true;
         let query = self.library_query.clone();
         let cache_key = format!(
-            "library:v1:{server_id}:{}",
+            "library:v2:{server_id}:{}",
             serde_json::to_string(&query).unwrap_or_default()
         );
         let use_cache = !append && self.app_settings.data_cache_enabled;
@@ -1998,7 +2032,7 @@ impl BeaverAppView {
             && self.library_items.is_empty()
             && let Some(cached) = data_cache.get_json::<CachedLibraryPage>(&cache_key, ttl_days)
         {
-            self.library_items = cached.items;
+            self.library_items = Arc::new(cached.items);
             self.library_total = cached.total;
         }
 
@@ -2069,7 +2103,7 @@ impl BeaverAppView {
         let req_id = self.detail_req_id;
         self.detail_loading = true;
         let iid = item.id.clone();
-        let cache_key = format!("detail:v2:{}:{}", item.server_id, item.id);
+        let cache_key = format!("detail:v3:{}:{}", item.server_id, item.id);
         let use_cache = self.app_settings.data_cache_enabled;
         let ttl_days = self.app_settings.data_cache_ttl_days;
         let data_cache = Arc::clone(&self.services.data_cache);
@@ -2527,7 +2561,7 @@ impl BeaverAppView {
         if self.library_query.person_id.is_some() {
             self.library_query.search_term = None;
         }
-        self.library_items.clear();
+        Arc::make_mut(&mut self.library_items).clear();
         self.library_total = 0;
         self.library_loading = true;
         self.smooth_scroll.cancel("page:library");
@@ -4054,10 +4088,10 @@ impl BeaverAppView {
             {
                 let mut added = item.clone();
                 added.favorite = true;
-                self.favorite_items.insert(0, added);
+                Arc::make_mut(&mut self.favorite_items).insert(0, added);
             }
         } else {
-            self.favorite_items
+            Arc::make_mut(&mut self.favorite_items)
                 .retain(|f| !(f.id == item.id && f.server_id == item.server_id));
         }
         self.services.runtime.spawn(async move {
@@ -5360,6 +5394,11 @@ impl BeaverAppView {
         self.library_scroll_handle.0.borrow().base_handle.clone()
     }
 
+    /// 获取收藏页虚拟列表底层的 `ScrollHandle`（用于平滑滚动、滚动条与顶栏阴影）
+    pub fn favorites_base_scroll_handle(&self) -> ScrollHandle {
+        self.favorites_scroll_handle.0.borrow().base_handle.clone()
+    }
+
     /// 媒体库接近底部时自动无感加载下一页
     fn maybe_autoload_more_library(&mut self, cx: &mut Context<Self>) {
         if !matches!(self.route, AppRoute::Library { .. })
@@ -5407,11 +5446,13 @@ impl BeaverAppView {
         if matches!(self.route, AppRoute::Library { .. }) {
             return (-f32::from(self.library_base_scroll_handle().offset().y)).max(0.0);
         }
+        if matches!(self.route, AppRoute::Favorites) {
+            return (-f32::from(self.favorites_base_scroll_handle().offset().y)).max(0.0);
+        }
         let key = match self.route {
             AppRoute::Home => Some("page:home"),
             AppRoute::Aggregate => Some("page:aggregate"),
             AppRoute::Detail { .. } => Some("page:detail"),
-            AppRoute::Favorites => Some("page:favorites"),
             AppRoute::Search => Some("page:search"),
             AppRoute::Servers => Some("page:servers"),
             _ => None,

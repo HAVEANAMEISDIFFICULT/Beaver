@@ -1,7 +1,6 @@
 use std::time::Instant;
 
 use beaver_core::{MediaItem, MediaKind, MediaLibrary, ServerListSort, SeriesClickAction};
-use beaver_provider::ServerAggregateData;
 use beaver_ui_kit::{
     CANVAS_BG_RGBA, GTV_SURFACE_RGBA, GTV_TEXT_PRIMARY_RGBA, GTV_TEXT_SECONDARY_RGBA,
     cinematic_loading_view, default_backdrop_placeholder, empty_state_card, floating_circle_btn,
@@ -44,7 +43,7 @@ impl AggregateTab {
 /// 渲染按服务器分组的「聚合」页面（继续播放 / 收藏 / 媒体库）
 pub fn render_aggregate(
     view: &mut BeaverAppView,
-    _window: &mut Window,
+    window: &mut Window,
     cx: &mut Context<BeaverAppView>,
 ) -> AnyElement {
     if view.servers.is_empty() {
@@ -84,52 +83,61 @@ pub fn render_aggregate(
 
     let page_handle = view.scroll_handle_for("page:aggregate");
     let page_wheel_handle = page_handle.clone();
+    let vh = f32::from(window.viewport_size().height).max(600.0);
+    let raw_scroll_y = (-f32::from(page_handle.offset().y)).max(0.0);
+    let vis_top = raw_scroll_y - 520.0;
+    let vis_bottom = raw_scroll_y + vh + 640.0;
 
-    // 筛选可见服务器并按用户偏好排序
-    let mut visible_groups: Vec<ServerAggregateData> = view
-        .aggregate_feed
+    // 零拷贝：通过索引列表筛选和排序可见服务器，避免每帧深拷贝聚合数据
+    let agg_feed = std::sync::Arc::clone(&view.aggregate_feed);
+    let mut visible_indices: Vec<usize> = agg_feed
         .servers
         .iter()
-        .filter(|g| {
+        .enumerate()
+        .filter(|(_, g)| {
             let is_private = view.app_settings.extra_for_server(&g.server_id).is_private;
             (show_private || !is_private)
                 && !view.aggregate_hidden_servers.contains(&g.server_id)
         })
-        .cloned()
+        .map(|(idx, _)| idx)
         .collect();
 
-    visible_groups.sort_by(|a, b| match cur_sort {
-        ServerListSort::Default => {
-            let oa = view
-                .servers
-                .iter()
-                .find(|s| s.id == a.server_id)
-                .map(|s| s.sort_order)
-                .unwrap_or(i32::MAX);
-            let ob = view
-                .servers
-                .iter()
-                .find(|s| s.id == b.server_id)
-                .map(|s| s.sort_order)
-                .unwrap_or(i32::MAX);
-            oa.cmp(&ob)
-        }
-        ServerListSort::Name => a
-            .server_name
-            .to_lowercase()
-            .cmp(&b.server_name.to_lowercase()),
-        ServerListSort::LastWatched => {
-            let ta = view
-                .server_last_watched
-                .get(&a.server_id)
-                .map(String::as_str)
-                .unwrap_or("");
-            let tb = view
-                .server_last_watched
-                .get(&b.server_id)
-                .map(String::as_str)
-                .unwrap_or("");
-            tb.cmp(ta).then_with(|| a.server_name.cmp(&b.server_name))
+    visible_indices.sort_by(|&ia, &ib| {
+        let a = &agg_feed.servers[ia];
+        let b = &agg_feed.servers[ib];
+        match cur_sort {
+            ServerListSort::Default => {
+                let oa = view
+                    .servers
+                    .iter()
+                    .find(|s| s.id == a.server_id)
+                    .map(|s| s.sort_order)
+                    .unwrap_or(i32::MAX);
+                let ob = view
+                    .servers
+                    .iter()
+                    .find(|s| s.id == b.server_id)
+                    .map(|s| s.sort_order)
+                    .unwrap_or(i32::MAX);
+                oa.cmp(&ob)
+            }
+            ServerListSort::Name => a
+                .server_name
+                .to_lowercase()
+                .cmp(&b.server_name.to_lowercase()),
+            ServerListSort::LastWatched => {
+                let ta = view
+                    .server_last_watched
+                    .get(&a.server_id)
+                    .map(String::as_str)
+                    .unwrap_or("");
+                let tb = view
+                    .server_last_watched
+                    .get(&b.server_id)
+                    .map(String::as_str)
+                    .unwrap_or("");
+                tb.cmp(ta).then_with(|| a.server_name.cmp(&b.server_name))
+            }
         }
     });
 
@@ -250,7 +258,7 @@ pub fn render_aggregate(
                 .child(sort_btn),
         );
 
-    for warn in &view.aggregate_feed.warnings {
+    for warn in &agg_feed.warnings {
         content = content.child(
             div().w_full().px(px(40.)).child(
                 div()
@@ -268,15 +276,37 @@ pub fn render_aggregate(
         );
     }
 
+    // 纵向视口虚拟化固定行高常量（顶部控制栏 80+40=120，gap 24）
+    const SEC_GAP: f32 = 24.0;
+    const AGG_RESUME_SEC_H: f32 = 272.0;
+    const AGG_LIB_SEC_H: f32 = 238.0;
+    const AGG_FAV_HDR_H: f32 = 34.0;
+    const AGG_FAV_SUBROW_H: f32 = 328.0;
+    const AGG_FAV_INNER_GAP: f32 = 12.0;
+    let warnings_h = if agg_feed.warnings.is_empty() {
+        0.0
+    } else {
+        agg_feed.warnings.len() as f32 * (38.0 + SEC_GAP)
+    };
+    let mut cursor_y = 120.0 + SEC_GAP + warnings_h;
+
     // 三栏内容区
     let mut sections_count = 0usize;
     match active_tab {
         AggregateTab::Resume => {
-            for group in &visible_groups {
+            for &gi in &visible_indices {
+                let group = &agg_feed.servers[gi];
                 if group.resume_items.is_empty() {
                     continue;
                 }
                 sections_count += 1;
+                let sec_top = cursor_y;
+                let sec_bottom = sec_top + AGG_RESUME_SEC_H;
+                cursor_y = sec_bottom + SEC_GAP;
+                if sec_bottom < vis_top || sec_top > vis_bottom {
+                    content = content.child(div().w_full().h(px(AGG_RESUME_SEC_H)).flex_shrink_0());
+                    continue;
+                }
                 let row_key = format!("agg:resume:{}", group.server_id);
                 let row_handle = view.scroll_handle_for(&row_key);
                 let row_el = render_resume_hrow(
@@ -291,7 +321,9 @@ pub fn render_aggregate(
                 content = content.child(
                     v_flex()
                         .w_full()
+                        .h(px(AGG_RESUME_SEC_H))
                         .min_w_0()
+                        .flex_shrink_0()
                         .gap_2p5()
                         .child(
                             div().w_full().px(px(40.)).flex().items_center().child(
@@ -316,97 +348,85 @@ pub fn render_aggregate(
             }
         }
         AggregateTab::Favorites => {
-            for group in &visible_groups {
+            for &gi in &visible_indices {
+                let group = &agg_feed.servers[gi];
                 if group.favorite_items.is_empty() {
                     continue;
                 }
                 sections_count += 1;
-                let movies: Vec<MediaItem> = group
+                let movies: Vec<&MediaItem> = group
                     .favorite_items
                     .iter()
                     .filter(|i| i.kind == MediaKind::Movie)
-                    .cloned()
                     .collect();
-                let series: Vec<MediaItem> = group
+                let series: Vec<&MediaItem> = group
                     .favorite_items
                     .iter()
                     .filter(|i| i.kind == MediaKind::Series)
-                    .cloned()
                     .collect();
-                let others: Vec<MediaItem> = group
+                let others: Vec<&MediaItem> = group
                     .favorite_items
                     .iter()
                     .filter(|i| !matches!(i.kind, MediaKind::Movie | MediaKind::Series))
-                    .cloned()
                     .collect();
 
-                let mut srv_block = v_flex().w_full().min_w_0().gap_3().child(
-                    div().w_full().px(px(40.)).flex().items_center().child(
-                        server_jump_header(
+                let mut sub_y = cursor_y + AGG_FAV_HDR_H;
+                let mut sub_count = 0usize;
+                let mut srv_block = v_flex().w_full().min_w_0().flex_shrink_0().gap_3().child(
+                    div()
+                        .w_full()
+                        .h(px(AGG_FAV_HDR_H))
+                        .px(px(40.))
+                        .flex()
+                        .items_center()
+                        .child(server_jump_header(
                             &group.server_id,
                             &group.server_name,
                             group.provider_kind,
                             cx,
-                        ),
-                    ),
+                        )),
                 );
-                if !movies.is_empty() {
-                    let row_key = format!("agg:fav:movie:{}", group.server_id);
-                    let row_handle = view.scroll_handle_for(&row_key);
-                    srv_block = srv_block.child(
-                        v_flex()
-                            .w_full()
-                            .min_w_0()
-                            .gap_1p5()
-                            .child(sub_group_label("收藏的电影"))
-                            .child(render_poster_hrow(
-                                view,
-                                &row_key,
-                                &row_handle,
-                                &movies,
-                                shimmer_phase,
-                                cx,
-                            )),
-                    );
+                let sub_groups: [(&'static str, &str, &[&MediaItem]); 3] = [
+                    ("收藏的电影", "movie", &movies),
+                    ("收藏的剧", "series", &series),
+                    ("其他收藏", "other", &others),
+                ];
+                for (label, slug, list) in sub_groups {
+                    if list.is_empty() {
+                        continue;
+                    }
+                    sub_count += 1;
+                    let r_top = sub_y + AGG_FAV_INNER_GAP;
+                    let r_bottom = r_top + AGG_FAV_SUBROW_H;
+                    sub_y = r_bottom;
+                    if r_bottom < vis_top || r_top > vis_bottom {
+                        srv_block = srv_block
+                            .child(div().w_full().h(px(AGG_FAV_SUBROW_H)).flex_shrink_0());
+                    } else {
+                        let row_key = format!("agg:fav:{slug}:{}", group.server_id);
+                        let row_handle = view.scroll_handle_for(&row_key);
+                        srv_block = srv_block.child(
+                            v_flex()
+                                .w_full()
+                                .h(px(AGG_FAV_SUBROW_H))
+                                .min_w_0()
+                                .flex_shrink_0()
+                                .gap_1p5()
+                                .child(sub_group_label(label))
+                                .child(render_poster_hrow(
+                                    view,
+                                    &row_key,
+                                    &row_handle,
+                                    list,
+                                    shimmer_phase,
+                                    cx,
+                                )),
+                        );
+                    }
                 }
-                if !series.is_empty() {
-                    let row_key = format!("agg:fav:series:{}", group.server_id);
-                    let row_handle = view.scroll_handle_for(&row_key);
-                    srv_block = srv_block.child(
-                        v_flex()
-                            .w_full()
-                            .min_w_0()
-                            .gap_1p5()
-                            .child(sub_group_label("收藏的剧"))
-                            .child(render_poster_hrow(
-                                view,
-                                &row_key,
-                                &row_handle,
-                                &series,
-                                shimmer_phase,
-                                cx,
-                            )),
-                    );
-                }
-                if !others.is_empty() {
-                    let row_key = format!("agg:fav:other:{}", group.server_id);
-                    let row_handle = view.scroll_handle_for(&row_key);
-                    srv_block = srv_block.child(
-                        v_flex()
-                            .w_full()
-                            .min_w_0()
-                            .gap_1p5()
-                            .child(sub_group_label("其他收藏"))
-                            .child(render_poster_hrow(
-                                view,
-                                &row_key,
-                                &row_handle,
-                                &others,
-                                shimmer_phase,
-                                cx,
-                            )),
-                    );
-                }
+                let block_h = AGG_FAV_HDR_H
+                    + sub_count as f32 * (AGG_FAV_SUBROW_H + AGG_FAV_INNER_GAP);
+                cursor_y += block_h + SEC_GAP;
                 content = content.child(srv_block);
             }
             if sections_count == 0 {
@@ -419,11 +439,19 @@ pub fn render_aggregate(
             }
         }
         AggregateTab::Libraries => {
-            for group in &visible_groups {
+            for &gi in &visible_indices {
+                let group = &agg_feed.servers[gi];
                 if group.libraries.is_empty() {
                     continue;
                 }
                 sections_count += 1;
+                let sec_top = cursor_y;
+                let sec_bottom = sec_top + AGG_LIB_SEC_H;
+                cursor_y = sec_bottom + SEC_GAP;
+                if sec_bottom < vis_top || sec_top > vis_bottom {
+                    content = content.child(div().w_full().h(px(AGG_LIB_SEC_H)).flex_shrink_0());
+                    continue;
+                }
                 let row_key = format!("agg:libs:{}", group.server_id);
                 let row_handle = view.scroll_handle_for(&row_key);
                 let row_el = render_library_hrow(
@@ -437,14 +465,20 @@ pub fn render_aggregate(
                 content = content.child(
                     v_flex()
                         .w_full()
+                        .h(px(AGG_LIB_SEC_H))
                         .min_w_0()
+                        .flex_shrink_0()
                         .gap_2p5()
-                        .child(server_jump_header(
-                            &group.server_id,
-                            &group.server_name,
-                            group.provider_kind,
-                            cx,
-                        ))
+                        .child(
+                            div().w_full().px(px(40.)).flex().items_center().child(
+                                server_jump_header(
+                                    &group.server_id,
+                                    &group.server_name,
+                                    group.provider_kind,
+                                    cx,
+                                ),
+                            ),
+                        )
                         .child(row_el),
                 );
             }
@@ -794,7 +828,7 @@ fn render_resume_hrow(
         } else {
             None
         };
-        let item_c = item.clone();
+        let item_c = (*item).clone();
         inner = inner.child(
             resume_backdrop_card(
                 ElementId::Name(format!("{row_key}-{i}-{}", item.id).into()),
@@ -832,7 +866,7 @@ fn render_poster_hrow(
     view: &BeaverAppView,
     row_key: &str,
     row_handle: &ScrollHandle,
-    items: &[MediaItem],
+    items: &[&MediaItem],
     shimmer_phase: f32,
     cx: &mut Context<BeaverAppView>,
 ) -> AnyElement {
@@ -883,7 +917,7 @@ fn render_poster_hrow(
         } else {
             None
         };
-        let item_c = item.clone();
+        let item_c = (*item).clone();
         inner = inner.child(
             poster_card(
                 ElementId::Name(format!("{row_key}-{i}-{}", item.id).into()),
