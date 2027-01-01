@@ -105,7 +105,7 @@ async fn run_updater(
 ) -> Result<UpdateResult, String> {
     let http = reqwest::Client::builder()
         .timeout(Duration::from_secs(20))
-        .user_agent("Beaver-Updater/0.1.0")
+        .user_agent(concat!("Beaver-Updater/", env!("CARGO_PKG_VERSION")))
         .build()
         .map_err(|e| e.to_string())?;
 

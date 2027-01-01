@@ -22,7 +22,7 @@ impl WebDavClient {
     pub fn new() -> Self {
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(15))
-            .user_agent("Beaver/0.1.0 (Windows)")
+            .user_agent(concat!("Beaver/", env!("CARGO_PKG_VERSION"), " (Windows)"))
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
         Self { http }

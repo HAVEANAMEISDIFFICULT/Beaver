@@ -169,7 +169,7 @@ impl DanmakuClient {
     pub fn with_options(auth: Option<DandanAuth>, proxy_url: Option<&str>) -> Self {
         let mut builder = reqwest::Client::builder()
             .timeout(Duration::from_secs(10))
-            .user_agent("Beaver/0.1.0 (Windows)");
+            .user_agent(concat!("Beaver/", env!("CARGO_PKG_VERSION"), " (Windows)"));
         if let Some(p) = proxy_url.map(str::trim).filter(|s| !s.is_empty())
             && let Ok(proxy) = reqwest::Proxy::all(p)
         {

@@ -3,7 +3,7 @@
     [string]$Profile = "release",
     [switch]$SkipBuild,
     [switch]$Locked,
-    [string]$Version = "0.1.0",
+    [string]$Version = "0.1.1",
     [string]$OutDir = "dist"
 )
 

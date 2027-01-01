@@ -1531,7 +1531,11 @@ fn render_network_tab(view: &mut BeaverAppView, cx: &mut Context<BeaverAppView>)
     ];
     let identity_desc = match view.app_settings.request_identity {
         RequestIdentity::Hills => "向媒体服务器发送 Hills Windows/1.7.3 客户端标识（默认）",
-        RequestIdentity::Beaver => "向媒体服务器发送 Beaver/0.1.0 原生客户端标识",
+        RequestIdentity::Beaver => concat!(
+            "向媒体服务器发送 Beaver/",
+            env!("CARGO_PKG_VERSION"),
+            " 原生客户端标识"
+        ),
     };
     const PROXY_OPTS: &[(ProxyMode, &str)] = &[
         (ProxyMode::Direct, "直连"),
@@ -2892,7 +2896,7 @@ fn render_about_tab(view: &mut BeaverAppView, cx: &mut Context<BeaverAppView>) -
         .child(brand_card)
         .child(settings_group_card(vec![
             settings_info_row("软件名称", "简洁流畅的桌面端影院播放器", "Beaver".into()),
-            settings_info_row("当前版本", "", "v0.1.0".into()),
+            settings_info_row("当前版本", "", concat!("v", env!("CARGO_PKG_VERSION")).into()),
             settings_info_row("开源许可", "基于 libmpv 播放内核，支持自由替换动态库", "LGPL v2.1+".into()),
         ]))
         .child(settings_group_card(vec![diag_row, update_row]))

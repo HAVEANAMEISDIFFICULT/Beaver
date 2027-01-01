@@ -730,7 +730,7 @@ checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
 
 [[package]]
 name = "beaver-app"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "beaver-core",
@@ -757,7 +757,7 @@ dependencies = [
 
 [[package]]
 name = "beaver-cache-cleaner"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "beaver-core",
  "clap",
@@ -767,7 +767,7 @@ dependencies = [
 
 [[package]]
 name = "beaver-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "regex",
  "serde",
@@ -778,7 +778,7 @@ dependencies = [
 
 [[package]]
 name = "beaver-crash"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "beaver-core",
  "beaver-storage",
@@ -790,7 +790,7 @@ dependencies = [
 
 [[package]]
 name = "beaver-danmaku"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "regex",
  "reqwest 0.13.5",
@@ -805,7 +805,7 @@ dependencies = [
 
 [[package]]
 name = "beaver-ipc"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "beaver-core",
  "serde",
@@ -817,7 +817,7 @@ dependencies = [
 
 [[package]]
 name = "beaver-mpv"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "beaver-core",
  "libloading 0.9.1",
@@ -829,7 +829,7 @@ dependencies = [
 
 [[package]]
 name = "beaver-net"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "beaver-core",
  "beaver-win32",
@@ -843,7 +843,7 @@ dependencies = [
 
 [[package]]
 name = "beaver-player"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "beaver-core",
@@ -863,7 +863,7 @@ dependencies = [
 
 [[package]]
 name = "beaver-provider"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "async-trait",
  "beaver-core",
@@ -886,7 +886,7 @@ dependencies = [
 
 [[package]]
 name = "beaver-storage"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "beaver-core",
  "beaver-win32",
@@ -903,7 +903,7 @@ dependencies = [
 
 [[package]]
 name = "beaver-sync"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "beaver-core",
  "beaver-storage",
@@ -918,7 +918,7 @@ dependencies = [
 
 [[package]]
 name = "beaver-ui-kit"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "beaver-core",
  "beaver-net",
@@ -932,7 +932,7 @@ dependencies = [
 
 [[package]]
 name = "beaver-updater"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "beaver-core",
  "clap",
@@ -946,7 +946,7 @@ dependencies = [
 
 [[package]]
 name = "beaver-win32"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "raw-window-handle",
  "thiserror 2.0.27",

@@ -25,7 +25,7 @@ impl Default for FnosAuthSigner {
     fn default() -> Self {
         Self {
             client_name: "Beaver".to_string(),
-            client_version: "0.1.0".to_string(),
+            client_version: env!("CARGO_PKG_VERSION").to_string(),
             salt: "trim_media_v1".to_string(),
         }
     }

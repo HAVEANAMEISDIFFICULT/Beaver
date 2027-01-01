@@ -68,7 +68,7 @@ impl SyncService {
     pub fn new(store: SyncStore) -> Self {
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(10))
-            .user_agent("Beaver/0.1.0 (Windows)")
+            .user_agent(concat!("Beaver/", env!("CARGO_PKG_VERSION"), " (Windows)"))
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
         Self { store, http }

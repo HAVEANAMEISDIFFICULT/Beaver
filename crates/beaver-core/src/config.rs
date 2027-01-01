@@ -141,7 +141,7 @@ impl RequestIdentity {
     pub fn user_agent(self) -> &'static str {
         match self {
             Self::Hills => "Hills Windows/1.7.3",
-            Self::Beaver => "Beaver/0.1.0",
+            Self::Beaver => concat!("Beaver/", env!("CARGO_PKG_VERSION")),
         }
     }
 
@@ -155,7 +155,7 @@ impl RequestIdentity {
     pub fn client_version(self) -> &'static str {
         match self {
             Self::Hills => "1.7.3",
-            Self::Beaver => "0.1.0",
+            Self::Beaver => env!("CARGO_PKG_VERSION"),
         }
     }
 
@@ -1228,9 +1228,9 @@ mod tests {
 
         let beaver = RequestIdentity::Beaver;
         assert_eq!(beaver.display_name(), "Beaver");
-        assert_eq!(beaver.user_agent(), "Beaver/0.1.0");
+        assert_eq!(beaver.user_agent(), concat!("Beaver/", env!("CARGO_PKG_VERSION")));
         assert_eq!(beaver.client_name(), "Beaver");
-        assert_eq!(beaver.client_version(), "0.1.0");
+        assert_eq!(beaver.client_version(), env!("CARGO_PKG_VERSION"));
         assert_eq!(beaver.device_id_prefix(), "beaver-win");
         assert_eq!(RequestIdentity::from_u8(beaver.to_u8()), beaver);
         assert_eq!(RequestIdentity::from_u8(99), RequestIdentity::Hills);

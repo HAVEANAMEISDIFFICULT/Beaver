@@ -448,12 +448,17 @@ async fn emby_and_jellyfin_switch_request_identity_dynamically() {
     pool.set_request_identity(RequestIdentity::Beaver);
     assert_eq!(pool.request_identity(), RequestIdentity::Beaver);
 
+    let beaver_ver = env!("CARGO_PKG_VERSION");
+    let beaver_ua = format!("Beaver/{beaver_ver}");
+    let beaver_ua_lower = format!("user-agent: beaver/{beaver_ver}");
+    let beaver_ver_attr = format!("version=\"{beaver_ver}\"");
+
     let pb_beaver = emby.resolve_playback("m1", None).await.unwrap();
     assert!(
         pb_beaver
             .http_headers
             .iter()
-            .any(|(k, v)| k.eq_ignore_ascii_case("user-agent") && v == "Beaver/0.1.0")
+            .any(|(k, v)| k.eq_ignore_ascii_case("user-agent") && v == &beaver_ua)
     );
     {
         let reqs = captured.lock().unwrap();
@@ -463,13 +468,13 @@ async fn emby_and_jellyfin_switch_request_identity_dynamically() {
             .find(|r| r.starts_with("POST /Items/m1/PlaybackInfo"))
             .expect("expected beaver playback request");
         let lower = req.to_ascii_lowercase();
-        assert!(lower.contains("user-agent: beaver/0.1.0"), "got: {req}");
+        assert!(lower.contains(&beaver_ua_lower), "got: {req}");
         assert!(
             lower.contains("x-emby-authorization: emby client=\"beaver\""),
             "got: {req}"
         );
         assert!(lower.contains("deviceid=\"beaver-win-emby-id\""), "got: {req}");
-        assert!(lower.contains("version=\"0.1.0\""), "got: {req}");
+        assert!(lower.contains(&beaver_ver_attr), "got: {req}");
         assert!(req.contains("\"Name\":\"Beaver\""), "got: {req}");
 
         let probe = reqs
@@ -480,7 +485,7 @@ async fn emby_and_jellyfin_switch_request_identity_dynamically() {
         assert!(
             probe
                 .to_ascii_lowercase()
-                .contains("user-agent: beaver/0.1.0"),
+                .contains(&beaver_ua_lower),
             "got: {probe}"
         );
     }
@@ -491,7 +496,7 @@ async fn emby_and_jellyfin_switch_request_identity_dynamically() {
         let reqs = captured.lock().unwrap();
         let req = reqs.last().expect("expected jellyfin request");
         let lower = req.to_ascii_lowercase();
-        assert!(lower.contains("user-agent: beaver/0.1.0"), "got: {req}");
+        assert!(lower.contains(&beaver_ua_lower), "got: {req}");
         assert!(
             lower.contains("authorization: mediabrowser client=\"beaver\""),
             "got: {req}"
