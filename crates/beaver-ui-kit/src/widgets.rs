@@ -3,6 +3,7 @@ use std::sync::{Arc, OnceLock};
 
 use beaver_core::{MediaItem, ProviderKind};
 use gpui_kit::assets::IconName;
+use gpui_kit::component::Icon;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
@@ -589,9 +590,20 @@ pub fn gtv_primary_pill_btn(
 }
 
 /// Google TV 次级毛玻璃操作药丸按钮（半透明白底 + 白字 + 悬停亮白描边）
+/// 实心亮红收藏心形图标（沿用 Lucide Heart 路径，尺寸与轮廓图标完全一致）
+pub fn filled_red_heart_icon() -> Icon {
+    static HEART: OnceLock<Icon> = OnceLock::new();
+    HEART
+        .get_or_init(|| {
+            const SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 9.5a5.5 5.5 0 0 1 9.591-3.676.56.56 0 0 0 .818 0A5.49 5.49 0 0 1 22 9.5c0 2.29-1.5 4-3 5.5l-5.492 5.313a2 2 0 0 1-3 .019L5 15c-1.5-1.5-3-3.2-3-5.5" /></svg>"#;
+            Icon::default().data(SVG).text_color(rgba(0xF43F_5EFF))
+        })
+        .clone()
+}
+
 pub fn gtv_secondary_pill_btn(
     id: impl Into<ElementId>,
-    icon: IconName,
+    icon: impl Into<Icon>,
     label: impl Into<SharedString>,
 ) -> Stateful<Div> {
     div()
@@ -611,7 +623,7 @@ pub fn gtv_secondary_pill_btn(
         .cursor_pointer()
         .occlude()
         .hover(|s| s.bg(rgba(0xFFFF_FF34)).border_color(rgba(GTV_PILL_WHITE_RGBA)))
-        .child(icon)
+        .child(icon.into())
         .child(label.into())
 }
 

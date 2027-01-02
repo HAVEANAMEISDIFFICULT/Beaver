@@ -12,7 +12,8 @@ pub use widgets::{
     GTV_INK_DARK_RGBA, GTV_PILL_WHITE_RGBA, GTV_SURFACE_ALT_RGBA, GTV_SURFACE_RGBA,
     GTV_TEXT_PRIMARY_RGBA, GTV_TEXT_SECONDARY_RGBA, chip_button, cinematic_loading_view,
     default_avatar_placeholder, default_backdrop_placeholder, default_poster_placeholder,
-    empty_state_card, featured_backdrop_card, floating_circle_btn, floating_pill_btn, gtv_primary_pill_btn,
+    empty_state_card, featured_backdrop_card, filled_red_heart_icon, floating_circle_btn,
+    floating_pill_btn, gtv_primary_pill_btn,
     gtv_secondary_pill_btn, loading_ring_spinner, poster_card, provider_logo_image,
     resume_backdrop_card, section_header, shimmer_light_overlay,
 };

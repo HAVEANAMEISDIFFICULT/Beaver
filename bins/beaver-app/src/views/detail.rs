@@ -10,12 +10,12 @@ use beaver_ui_kit::{
     CANVAS_BG_RGBA, GTV_INK_DARK_RGBA, GTV_PILL_WHITE_RGBA, GTV_SURFACE_ALT_RGBA,
     GTV_TEXT_PRIMARY_RGBA, GTV_TEXT_SECONDARY_RGBA, chip_button, cinematic_loading_view,
     default_avatar_placeholder, default_backdrop_placeholder, default_poster_placeholder,
-    fallback_palette_for_title, floating_circle_btn, gtv_primary_pill_btn, gtv_secondary_pill_btn,
-    poster_card, section_header, shimmer_light_overlay,
+    fallback_palette_for_title, filled_red_heart_icon, floating_circle_btn, gtv_primary_pill_btn,
+    gtv_secondary_pill_btn, poster_card, section_header, shimmer_light_overlay,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    h_flex,
+    Icon, h_flex,
     scroll::{Scrollbar, ScrollbarMode},
     v_flex,
 };
@@ -1085,7 +1085,11 @@ pub fn render_detail(
                         .child(
                             gtv_secondary_pill_btn(
                                 "detail-fav",
-                                IconName::Heart,
+                                if display_item.favorite {
+                                    filled_red_heart_icon()
+                                } else {
+                                    Icon::new(IconName::Heart)
+                                },
                                 if display_item.favorite {
                                     "已收藏"
                                 } else {

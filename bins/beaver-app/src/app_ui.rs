@@ -135,6 +135,17 @@ enum AsyncEvent {
         player_bytes: u64,
     },
     SyncStateChanged,
+    FavoriteToggleFailed {
+        item: MediaItem,
+        revert_to: bool,
+        message: String,
+    },
+    PlayedToggleFailed {
+        server_id: String,
+        item_id: String,
+        revert_to: bool,
+        message: String,
+    },
     Toast(String),
 }
 
@@ -1349,6 +1360,46 @@ impl BeaverAppView {
                 }
                 AsyncEvent::SyncStateChanged => {
                     self.refresh_sync_state();
+                }
+                AsyncEvent::FavoriteToggleFailed {
+                    item,
+                    revert_to,
+                    message,
+                } => {
+                    if let Some(d) = &mut self.detail_data
+                        && d.item.id == item.id
+                        && d.item.server_id == item.server_id
+                    {
+                        d.item.favorite = revert_to;
+                    }
+                    if let AppRoute::Detail { item: route_item } = &mut self.route
+                        && route_item.id == item.id
+                        && route_item.server_id == item.server_id
+                    {
+                        route_item.favorite = revert_to;
+                    }
+                    self.sync_local_favorite_item(&item, revert_to);
+                    self.show_toast(message);
+                }
+                AsyncEvent::PlayedToggleFailed {
+                    server_id,
+                    item_id,
+                    revert_to,
+                    message,
+                } => {
+                    if let Some(d) = &mut self.detail_data
+                        && d.item.id == item_id
+                        && d.item.server_id == server_id
+                    {
+                        d.item.played = revert_to;
+                    }
+                    if let AppRoute::Detail { item: route_item } = &mut self.route
+                        && route_item.id == item_id
+                        && route_item.server_id == server_id
+                    {
+                        route_item.played = revert_to;
+                    }
+                    self.show_toast(message);
                 }
                 AsyncEvent::Toast(msg) => self.show_toast(msg),
             }
@@ -4042,40 +4093,8 @@ impl BeaverAppView {
         cx.notify();
     }
 
-    pub fn toggle_played(&mut self, item: &MediaItem, cx: &mut Context<Self>) {
-        let Some(provider) = self.services.get_provider(&item.server_id) else {
-            return;
-        };
-        let target = !item.played;
-        let iid = item.id.clone();
-        let inbox = Arc::clone(&self.inbox);
-        if let Some(d) = &mut self.detail_data {
-            d.item.played = target;
-        }
-        self.services.runtime.spawn(async move {
-            let msg = match provider.toggle_played(&iid, target).await {
-                Ok(_) => if target { "已标记为已看" } else { "已取消已看标记" }.to_string(),
-                Err(e) => format!("更新已看状态失败: {e}"),
-            };
-            if let Ok(mut q) = inbox.lock() {
-                q.push(AsyncEvent::Toast(msg));
-            }
-        });
-        cx.notify();
-    }
-
-    pub fn toggle_favorite(&mut self, item: &MediaItem, cx: &mut Context<Self>) {
-        let Some(provider) = self.services.get_provider(&item.server_id) else {
-            return;
-        };
-        let target = !item.favorite;
-        let iid = item.id.clone();
-        let inbox = Arc::clone(&self.inbox);
-        if let Some(d) = &mut self.detail_data {
-            d.item.favorite = target;
-        }
-        // 本地同步收藏页列表，避免切换不主动刷新时状态滞后
-        if target {
+    fn sync_local_favorite_item(&mut self, item: &MediaItem, favorite: bool) {
+        if favorite {
             let matches_current_server = self
                 .selected_server_id
                 .as_deref()
@@ -4094,13 +4113,97 @@ impl BeaverAppView {
             Arc::make_mut(&mut self.favorite_items)
                 .retain(|f| !(f.id == item.id && f.server_id == item.server_id));
         }
+    }
+
+    pub fn toggle_played(&mut self, item: &MediaItem, cx: &mut Context<Self>) {
+        let Some(provider) = self.services.get_provider(&item.server_id) else {
+            return;
+        };
+        let prev = item.played;
+        let target = !prev;
+        let sid = item.server_id.clone();
+        let iid = item.id.clone();
+        let inbox = Arc::clone(&self.inbox);
+        if let Some(d) = &mut self.detail_data
+            && d.item.id == iid
+            && d.item.server_id == sid
+        {
+            d.item.played = target;
+        }
+        if let AppRoute::Detail { item: route_item } = &mut self.route
+            && route_item.id == iid
+            && route_item.server_id == sid
+        {
+            route_item.played = target;
+        }
         self.services.runtime.spawn(async move {
-            let msg = match provider.toggle_favorite(&iid, target).await {
-                Ok(_) => if target { "已加入收藏" } else { "已取消收藏" }.to_string(),
-                Err(e) => format!("更新收藏状态失败: {e}"),
+            let err_msg = match tokio::time::timeout(
+                Duration::from_secs(10),
+                provider.toggle_played(&iid, target),
+            )
+            .await
+            {
+                Ok(Ok(())) => None,
+                Ok(Err(e)) => Some(format!("更新已看状态失败: {e}")),
+                Err(_) => Some("已看状态更新超时，请稍后重试".to_string()),
             };
-            if let Ok(mut q) = inbox.lock() {
-                q.push(AsyncEvent::Toast(msg));
+            if let Some(message) = err_msg
+                && let Ok(mut q) = inbox.lock()
+            {
+                q.push(AsyncEvent::PlayedToggleFailed {
+                    server_id: sid,
+                    item_id: iid,
+                    revert_to: prev,
+                    message,
+                });
+            }
+        });
+        cx.notify();
+    }
+
+    pub fn toggle_favorite(&mut self, item: &MediaItem, cx: &mut Context<Self>) {
+        let Some(provider) = self.services.get_provider(&item.server_id) else {
+            return;
+        };
+        let prev = item.favorite;
+        let target = !prev;
+        let sid = item.server_id.clone();
+        let iid = item.id.clone();
+        let item_snapshot = item.clone();
+        let inbox = Arc::clone(&self.inbox);
+        if let Some(d) = &mut self.detail_data
+            && d.item.id == iid
+            && d.item.server_id == sid
+        {
+            d.item.favorite = target;
+        }
+        if let AppRoute::Detail { item: route_item } = &mut self.route
+            && route_item.id == iid
+            && route_item.server_id == sid
+        {
+            route_item.favorite = target;
+        }
+        // 本地同步收藏页列表，避免切换不主动刷新时状态滞后
+        self.sync_local_favorite_item(&item_snapshot, target);
+        self.services.runtime.spawn(async move {
+            let err_msg = match tokio::time::timeout(
+                Duration::from_secs(10),
+                provider.toggle_favorite(&iid, target),
+            )
+            .await
+            {
+                Ok(Ok(())) => None,
+                Ok(Err(e)) => Some(format!("更新收藏状态失败: {e}")),
+                Err(_) => Some("收藏操作超时，请稍后重试".to_string()),
+            };
+            if let Some(message) = err_msg
+                && let Ok(mut q) = inbox.lock()
+            {
+                q.push(AsyncEvent::FavoriteToggleFailed {
+                    item: item_snapshot,
+                    revert_to: prev,
+                    message,
+                });
             }
         });
         cx.notify();
