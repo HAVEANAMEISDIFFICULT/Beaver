@@ -106,6 +106,10 @@ enum AsyncEvent {
         detail: Option<MediaDetail>,
         tree: Option<SeriesTree>,
     },
+    EpisodeDetailLoaded {
+        req_id: u64,
+        detail: Option<MediaDetail>,
+    },
     SearchDone {
         req_id: u64,
         results: SearchResults,
@@ -207,6 +211,11 @@ pub struct BeaverAppView {
     pub detail_data: Option<MediaDetail>,
     pub detail_series_tree: Option<SeriesTree>,
     pub detail_loading: bool,
+    /// 详情页当前选中的剧集 ID（点击卡片选中，顶部播放按钮播放该集）
+    pub selected_episode_id: Option<String>,
+    /// 当前选中剧集的独立片源/音轨/字幕/章节详情（静默拉取，不闪烁）
+    pub selected_episode_detail: Option<MediaDetail>,
+    selected_episode_req_id: u64,
     pub selected_source_idx: usize,
     pub selected_season_num: Option<i32>,
     /// 详情页预选音轨流 index（None 表示自动使用默认音轨）
@@ -921,6 +930,9 @@ impl BeaverAppView {
             detail_data: None,
             detail_series_tree: None,
             detail_loading: false,
+            selected_episode_id: None,
+            selected_episode_detail: None,
+            selected_episode_req_id: 0,
             selected_source_idx: 0,
             selected_season_num: None,
             selected_audio_stream_idx: None,
@@ -1226,8 +1238,9 @@ impl BeaverAppView {
                     if let Some(d) = detail {
                         self.detail_data = Some(d);
                         self.detail_series_tree = tree;
+                        self.init_default_selected_episode();
                         if had_cached {
-                            if let Some(det) = &self.detail_data
+                            if let Some(det) = self.active_media_detail()
                                 && self.selected_source_idx >= det.media_sources.len()
                             {
                                 self.selected_source_idx = 0;
@@ -1245,9 +1258,17 @@ impl BeaverAppView {
                     } else if !had_cached {
                         self.detail_data = None;
                         self.detail_series_tree = tree;
+                        self.init_default_selected_episode();
                         self.open_detail_dropdown = None;
                         self.detail_dropdown_closed_at = None;
                     }
+                }
+                AsyncEvent::EpisodeDetailLoaded { req_id, detail } => {
+                    if req_id != self.selected_episode_req_id {
+                        continue;
+                    }
+                    self.selected_episode_detail = detail;
+                    self.apply_detail_preferred_selections();
                 }
                 AsyncEvent::SearchDone { req_id, results } => {
                     if req_id != self.search_req_id {
@@ -2164,6 +2185,7 @@ impl BeaverAppView {
         {
             self.detail_data = Some(bundle.detail);
             self.detail_series_tree = bundle.tree;
+            self.init_default_selected_episode();
             self.apply_detail_preferred_selections();
         }
 
@@ -2207,6 +2229,9 @@ impl BeaverAppView {
     pub fn open_detail(&mut self, item: MediaItem, cx: &mut Context<Self>) {
         self.detail_data = None;
         self.detail_series_tree = None;
+        self.selected_episode_id = None;
+        self.selected_episode_detail = None;
+        self.selected_episode_req_id = self.selected_episode_req_id.wrapping_add(1);
         self.selected_source_idx = 0;
         self.selected_season_num = None;
         self.selected_audio_stream_idx = None;
@@ -2511,12 +2536,148 @@ impl BeaverAppView {
         }
     }
 
+    /// 获取当前用于片源/音轨/字幕/章节/媒体信息展示的详情数据（优先选中单集，否则回退主详情）
+    pub fn active_media_detail(&self) -> Option<&MediaDetail> {
+        self.selected_episode_detail
+            .as_ref()
+            .or(self.detail_data.as_ref())
+    }
+
+    /// 剧集树就绪后初始化默认选中集（单集页选本集，剧集页优先断点集 → 未看集 → 第 1 集）
+    fn init_default_selected_episode(&mut self) {
+        let Some(tree) = self.detail_series_tree.clone() else {
+            return;
+        };
+        if tree.seasons.is_empty() {
+            return;
+        }
+        let already_valid = self.selected_episode_id.as_deref().is_some_and(|id| {
+            tree.episodes_by_season
+                .iter()
+                .any(|(_, eps)| eps.iter().any(|e| e.id == id))
+        });
+        if already_valid {
+            return;
+        }
+
+        let current_item = self.detail_data.as_ref().map(|d| &d.item).or_else(|| {
+            if let AppRoute::Detail { item } = &self.route {
+                Some(item)
+            } else {
+                None
+            }
+        });
+        let target_ep = if let Some(cur) = current_item
+            && cur.kind == MediaKind::Episode
+        {
+            tree.episodes_by_season
+                .iter()
+                .flat_map(|(_, eps)| eps.iter())
+                .find(|ep| ep.id == cur.id)
+                .cloned()
+        } else {
+            let flat = tree
+                .episodes_by_season
+                .iter()
+                .flat_map(|(_, eps)| eps.iter());
+            let mut first_unplayed: Option<MediaItem> = None;
+            let mut first_any: Option<MediaItem> = None;
+            let mut resumed: Option<MediaItem> = None;
+            for ep in flat {
+                if first_any.is_none() {
+                    first_any = Some(ep.clone());
+                }
+                if !ep.played && first_unplayed.is_none() {
+                    first_unplayed = Some(ep.clone());
+                }
+                if !ep.played && ep.position_sec > 10.0 && resumed.is_none() {
+                    resumed = Some(ep.clone());
+                    break;
+                }
+            }
+            resumed.or(first_unplayed).or(first_any)
+        };
+
+        if let Some(ep) = target_ep {
+            self.selected_episode_id = Some(ep.id.clone());
+            if let Some(snum) = ep.season_number {
+                self.selected_season_num = Some(snum);
+            }
+            self.fetch_selected_episode_detail(&ep);
+        }
+    }
+
+    /// 选中详情页的某一集（高亮边框并静默拉取该集独立片源/音轨/字幕/章节信息）
+    pub fn select_detail_episode(&mut self, ep: MediaItem, cx: &mut Context<Self>) {
+        let already_same = self.selected_episode_id.as_deref() == Some(ep.id.as_str());
+        self.selected_episode_id = Some(ep.id.clone());
+        if let Some(snum) = ep.season_number {
+            self.selected_season_num = Some(snum);
+        }
+        self.open_detail_dropdown = None;
+        self.detail_dropdown_closed_at = None;
+        if already_same && self.selected_episode_detail.as_ref().is_some_and(|d| d.item.id == ep.id) {
+            cx.notify();
+            return;
+        }
+        self.fetch_selected_episode_detail(&ep);
+        cx.notify();
+    }
+
+    /// 静默拉取指定单集的 `MediaDetail`（复用主详情 / 数据缓存瞬时回显，不触发全页加载圈）
+    fn fetch_selected_episode_detail(&mut self, ep: &MediaItem) {
+        if let Some(d) = &self.detail_data
+            && d.item.id == ep.id
+        {
+            self.selected_episode_req_id = self.selected_episode_req_id.wrapping_add(1);
+            self.selected_episode_detail = Some(d.clone());
+            self.apply_detail_preferred_selections();
+            return;
+        }
+        let Some(provider) = self.services.get_provider(&ep.server_id) else {
+            return;
+        };
+        self.selected_episode_req_id = self.selected_episode_req_id.wrapping_add(1);
+        let req_id = self.selected_episode_req_id;
+        let cache_key = format!("detail_ep:v1:{}:{}", ep.server_id, ep.id);
+        let use_cache = self.app_settings.data_cache_enabled;
+        let ttl_days = self.app_settings.data_cache_ttl_days;
+        let data_cache = Arc::clone(&self.services.data_cache);
+
+        if use_cache
+            && let Some(cached) = data_cache.get_json::<MediaDetail>(&cache_key, ttl_days)
+        {
+            self.selected_episode_detail = Some(cached);
+            self.apply_detail_preferred_selections();
+        } else {
+            self.selected_episode_detail = None;
+        }
+
+        let ep_id = ep.id.clone();
+        let inbox = Arc::clone(&self.inbox);
+        self.services.runtime.spawn(async move {
+            let detail = provider.get_item_detail(&ep_id).await.ok();
+            if use_cache
+                && let Some(ref d) = detail
+            {
+                let _ = data_cache.put_json(&cache_key, d);
+            }
+            if let Ok(mut q) = inbox.lock() {
+                q.push(AsyncEvent::EpisodeDetailLoaded { req_id, detail });
+            }
+        });
+    }
+
     /// 根据详情页当前选中的版本与首选语言偏好，自动匹配音轨/主字幕/次字幕
     pub fn apply_stream_language_prefs(&mut self) {
         self.selected_audio_stream_idx = None;
         self.selected_subtitle_stream_idx = None;
         self.selected_secondary_subtitle_stream_idx = None;
-        let Some(det) = &self.detail_data else {
+        let Some(det) = self
+            .selected_episode_detail
+            .as_ref()
+            .or(self.detail_data.as_ref())
+        else {
             return;
         };
         let Some(src) = det
@@ -2578,7 +2739,7 @@ impl BeaverAppView {
 
     /// 详情加载完成后按「首选版本」规则与首选语言自动选中默认片源及音字轨
     pub fn apply_detail_preferred_selections(&mut self) {
-        if let Some(det) = &self.detail_data {
+        if let Some(det) = self.active_media_detail() {
             if let Some(matched_idx) = match_preferred_version(
                 &det.media_sources,
                 &self.app_settings.preferred_version_rules,
@@ -2784,7 +2945,12 @@ impl BeaverAppView {
         item_id: &str,
         media_source_id: Option<&str>,
     ) -> (Option<i64>, Option<i64>, Option<String>, Option<i64>, Option<String>) {
-        let Some(det) = self.detail_data.as_ref().filter(|d| d.item.id == item_id) else {
+        let Some(det) = self
+            .selected_episode_detail
+            .as_ref()
+            .filter(|d| d.item.id == item_id)
+            .or_else(|| self.detail_data.as_ref().filter(|d| d.item.id == item_id))
+        else {
             return (None, None, None, None, None);
         };
         let src = if let Some(ms_id) = media_source_id {

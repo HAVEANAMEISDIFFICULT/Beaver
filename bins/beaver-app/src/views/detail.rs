@@ -519,16 +519,33 @@ pub fn render_detail(
     let series_tree = view.detail_series_tree.clone();
 
     let display_item = detail.as_ref().map(|d| &d.item).unwrap_or(item);
+    let selected_episode: Option<MediaItem> = series_tree.as_ref().and_then(|tree| {
+        let sel_id = view.selected_episode_id.as_deref()?;
+        tree.episodes_by_season
+            .iter()
+            .flat_map(|(_, eps)| eps.iter())
+            .find(|ep| ep.id == sel_id)
+            .cloned()
+    });
+    let play_target: MediaItem = selected_episode
+        .clone()
+        .unwrap_or_else(|| display_item.clone());
+    // 片源/音轨/字幕/章节/媒体信息优先展示当前选中集的详情
+    let media_detail = view
+        .selected_episode_detail
+        .clone()
+        .or_else(|| detail.clone());
+
     let (logo_path, _) = if view.app_settings.detail_title_style == DetailTitleStyle::PreferLogo {
         view.services
             .fetch_image(display_item.logo_url.as_deref(), &display_item.server_id, false)
     } else {
         (None, None)
     };
-    let play_item = display_item.clone();
+    let play_item = play_target.clone();
     let played_item = display_item.clone();
     let fav_item = display_item.clone();
-    let selected_ms_id = detail
+    let selected_ms_id = media_detail
         .as_ref()
         .and_then(|d| {
             d.media_sources
@@ -618,15 +635,29 @@ pub fn render_detail(
         .and_then(|d| d.tagline.clone())
         .filter(|t| !t.trim().is_empty());
 
-    let resume_ratio = display_item.progress_ratio();
-    let has_resume = resume_ratio > 0.02 && !display_item.played;
-    let remaining_min = ((display_item.duration_sec - display_item.position_sec).max(0.0) / 60.0)
+    let resume_ratio = play_target.progress_ratio();
+    let has_resume = resume_ratio > 0.02 && !play_target.played;
+    let remaining_min = ((play_target.duration_sec - play_target.position_sec).max(0.0) / 60.0)
         .round() as u32;
 
-    let play_label = if has_resume {
+    let play_label = if let Some(ep) = &selected_episode {
+        let code = ep.episode_code();
+        if has_resume {
+            let pos = BeaverAppView::fmt_sec(ep.position_sec);
+            match code {
+                Some(c) => format!("继续播放 {c} · {pos}"),
+                None => format!("继续播放 {pos}"),
+            }
+        } else {
+            match code {
+                Some(c) => format!("播放 {c}"),
+                None => "立即播放".to_string(),
+            }
+        }
+    } else if has_resume {
         format!(
             "继续观看 {}",
-            BeaverAppView::fmt_sec(display_item.position_sec)
+            BeaverAppView::fmt_sec(play_target.position_sec)
         )
     } else {
         "立即播放".to_string()
@@ -638,7 +669,7 @@ pub fn render_detail(
     let mut selected_sub_idx_resolved: i32 = -1;
 
     // 构建 HillsLite 风格片源 / 音频 / 字幕下拉选择区（放在 Hero 渐暗背景上方）
-    let media_selector_section = detail.as_ref().and_then(|det| {
+    let media_selector_section = media_detail.as_ref().and_then(|det| {
         if det.media_sources.is_empty() {
             return None;
         }
@@ -1138,10 +1169,21 @@ pub fn render_detail(
         let mut season_tabs = h_flex().px(px(48.)).gap_2().flex_wrap();
         for s in &tree.seasons {
             let snum = s.season_number;
+            let actual_cnt = tree
+                .episodes_by_season
+                .iter()
+                .find(|(num, _)| *num == snum)
+                .map(|(_, list)| list.len())
+                .unwrap_or(0);
+            let display_cnt = if actual_cnt > 0 {
+                actual_cnt
+            } else {
+                s.episode_count
+            };
             season_tabs = season_tabs.child(
                 chip_button(
                     ElementId::Name(format!("season-{snum}").into()),
-                    format!("{} ({})", s.name, s.episode_count),
+                    format!("{} ({display_cnt})", s.name),
                     snum == active_season,
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -1194,9 +1236,11 @@ pub fn render_detail(
 
         for ep in eps {
             let ep_c = ep.clone();
+            let is_selected = view.selected_episode_id.as_deref() == Some(ep.id.as_str());
             let code = ep.episode_code().unwrap_or_else(|| "EP".into());
             let dur_min = (ep.duration_sec / 60.0).round() as u32;
             let progress = ep.progress_ratio();
+            let ep_overview = ep.overview.trim().to_string();
             // 每集优先展示该集专属 16:9 剧照（Emby/Jellyfin 的单集 Primary 截图），缺失时再回退整剧剧照
             let ep_img_url = ep
                 .episode_still_url()
@@ -1259,8 +1303,18 @@ pub fn render_detail(
                             .overflow_hidden()
                             .bg(rgba(GTV_SURFACE_ALT_RGBA))
                             .border_2()
-                            .border_color(rgba(0xFFFF_FF14))
-                            .hover(|s| s.border_color(rgba(GTV_PILL_WHITE_RGBA)))
+                            .border_color(if is_selected {
+                                rgba(GTV_PILL_WHITE_RGBA)
+                            } else {
+                                rgba(0xFFFF_FF14)
+                            })
+                            .hover(|s| {
+                                s.border_color(if is_selected {
+                                    rgba(GTV_PILL_WHITE_RGBA)
+                                } else {
+                                    rgba(0xFFFF_FF88)
+                                })
+                            })
                             .child(ep_bg)
                             .child(
                                 div()
@@ -1307,29 +1361,12 @@ pub fn render_detail(
                                         .child(IconName::Check),
                                 )
                             })
-                            .child(
-                                div()
-                                    .absolute()
-                                    .right(px(10.))
-                                    .bottom(px(12.))
-                                    .w(px(28.))
-                                    .h(px(28.))
-                                    .rounded_full()
-                                    .bg(rgba(0x0E0F_12BA))
-                                    .border_1()
-                                    .border_color(rgba(0xFFFF_FF30))
-                                    .text_color(rgba(GTV_TEXT_PRIMARY_RGBA))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .child(IconName::Play),
-                            )
                             .when(progress > 0.02 && !ep.played, |d| {
                                 d.child(
                                     div()
                                         .absolute()
                                         .left(px(10.))
-                                        .right(px(48.))
+                                        .right(px(10.))
                                         .bottom(px(10.))
                                         .h(px(3.))
                                         .rounded_full()
@@ -1347,13 +1384,18 @@ pub fn render_detail(
                     )
                     .child(
                         v_flex()
+                            .w_full()
                             .px(px(2.))
                             .gap_0p5()
                             .child(
                                 div()
                                     .w_full()
                                     .text_sm()
-                                    .font_weight(FontWeight::MEDIUM)
+                                    .font_weight(if is_selected {
+                                        FontWeight::SEMIBOLD
+                                    } else {
+                                        FontWeight::MEDIUM
+                                    })
                                     .text_color(rgba(GTV_TEXT_PRIMARY_RGBA))
                                     .whitespace_nowrap()
                                     .overflow_hidden()
@@ -1365,10 +1407,22 @@ pub fn render_detail(
                                     .text_xs()
                                     .text_color(rgba(GTV_TEXT_SECONDARY_RGBA))
                                     .child(status_text),
-                            ),
+                            )
+                            .when(!ep_overview.is_empty(), |d| {
+                                d.child(
+                                    div()
+                                        .w_full()
+                                        .pt(px(2.))
+                                        .text_xs()
+                                        .line_height(px(17.))
+                                        .text_color(rgba(0x9AA0_A6D8))
+                                        .line_clamp(3)
+                                        .child(ep_overview),
+                                )
+                            }),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.launch_item_playback(ep_c.clone(), None, cx);
+                        this.select_detail_episode(ep_c.clone(), cx);
                     })),
             );
         }
@@ -1687,7 +1741,7 @@ pub fn render_detail(
     }
 
     // 区块 C.1：章节（16:9 横向卡片 + 时间码，点击直接从该章节起播）
-    if let Some(det) = &detail
+    if let Some(det) = &media_detail
         && !det.chapters.is_empty()
     {
         let ch_handle = view.scroll_handle_for("row:detail-chapters");
@@ -1726,7 +1780,7 @@ pub fn render_detail(
 
         for (idx, ch) in det.chapters.iter().enumerate() {
             let start_sec = ch.start_sec;
-            let ch_item = display_item.clone();
+            let ch_item = play_target.clone();
             let ch_ms_id = det
                 .media_sources
                 .get(active_src_idx)
@@ -2075,7 +2129,7 @@ pub fn render_detail(
     }
 
     // 区块 C.4：媒体信息（当前片源摘要 + 横向音视频字幕流详细参数卡片）
-    if let Some(det) = &detail
+    if let Some(det) = &media_detail
         && let Some(active_src) = det
             .media_sources
             .get(active_src_idx)
@@ -2088,8 +2142,8 @@ pub fn render_detail(
         if let Some(bytes) = active_src.size_bytes {
             summary_parts.push(format_size_bytes(bytes));
         }
-        if display_item.duration_sec > 1.0 {
-            summary_parts.push(fmt_duration_cn(display_item.duration_sec));
+        if play_target.duration_sec > 1.0 {
+            summary_parts.push(fmt_duration_cn(play_target.duration_sec));
         }
         if let Some(date) = det.date_created.as_deref().filter(|s| !s.trim().is_empty()) {
             summary_parts.push(date.trim().to_string());
