@@ -1819,6 +1819,9 @@ fn render_history_body(
                         series_name: None,
                         season_number: None,
                         episode_number: None,
+                        date_created: None,
+                        premiere_date: None,
+                        last_played_at: None,
                         extra_sources: Vec::new(),
                     };
                     this.active_server_modal = None;

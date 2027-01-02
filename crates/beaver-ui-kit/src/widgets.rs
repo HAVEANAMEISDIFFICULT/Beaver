@@ -419,6 +419,139 @@ pub fn resume_backdrop_card(
         )
 }
 
+/// 16:9 Hills 风格「收藏的集」单集横向卡片（280×158px，剧名 + `SxEy - 集标题`）
+pub fn favorite_episode_card(
+    id: impl Into<ElementId>,
+    item: &MediaItem,
+    cached_img: Option<PathBuf>,
+    shimmer_phase: Option<f32>,
+) -> Stateful<Div> {
+    let progress = item.progress_ratio();
+
+    let bg_layer = if let Some(path) = cached_img {
+        div()
+            .absolute()
+            .inset(px(-1.))
+            .child(
+                img(path)
+                    .size_full()
+                    .rounded(px(15.))
+                    .object_fit(ObjectFit::Cover),
+            )
+            .into_any_element()
+    } else {
+        let mut ph = div().absolute().inset(px(-1.)).child(
+            img(default_backdrop_placeholder())
+                .size_full()
+                .rounded(px(15.))
+                .object_fit(ObjectFit::Cover),
+        );
+        if let Some(phase) = shimmer_phase {
+            ph = ph.child(shimmer_light_overlay(phase));
+        }
+        ph.into_any_element()
+    };
+
+    let display_title = item
+        .series_name
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(&item.title)
+        .to_string();
+    let subtitle = match (item.season_number, item.episode_number) {
+        (Some(s), Some(e)) => format!("S{s}E{e} - {}", item.title),
+        (None, Some(e)) => format!("E{e} - {}", item.title),
+        _ => item.title.clone(),
+    };
+
+    let mut frame = div()
+        .relative()
+        .w(px(280.))
+        .h(px(158.))
+        .rounded(px(16.))
+        .overflow_hidden()
+        .bg(rgba(GTV_SURFACE_RGBA))
+        .border_2()
+        .border_color(rgba(0xFFFF_FF14))
+        .hover(|s| s.border_color(rgba(GTV_PILL_WHITE_RGBA)))
+        .child(bg_layer);
+
+    if progress > 0.02 && !item.played {
+        frame = frame
+            .child(
+                div()
+                    .absolute()
+                    .left(px(-2.))
+                    .right(px(-2.))
+                    .bottom(px(-2.))
+                    .h(px(46.))
+                    .rounded_b(px(16.))
+                    .bg(linear_gradient(
+                        180.0,
+                        linear_color_stop(rgba(0x0E0F_1200), 0.0),
+                        linear_color_stop(rgba(0x0E0F_12BB), 1.0),
+                    )),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(px(10.))
+                    .right(px(10.))
+                    .bottom(px(8.))
+                    .h(px(3.))
+                    .rounded_full()
+                    .overflow_hidden()
+                    .bg(rgba(0xFFFF_FF38))
+                    .child(
+                        div()
+                            .h_full()
+                            .w(relative(progress))
+                            .rounded_full()
+                            .bg(rgba(GTV_PILL_WHITE_RGBA)),
+                    ),
+            );
+    }
+
+    div()
+        .id(id)
+        .w(px(284.))
+        .pt(px(6.))
+        .px(px(2.))
+        .flex()
+        .flex_col()
+        .gap_2()
+        .flex_shrink_0()
+        .cursor_pointer()
+        .hover(|s| s.pt(px(1.)))
+        .child(frame)
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_0p5()
+                .px(px(2.))
+                .child(
+                    div()
+                        .w_full()
+                        .text_sm()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgba(GTV_TEXT_PRIMARY_RGBA))
+                        .whitespace_nowrap()
+                        .overflow_hidden()
+                        .child(display_title),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .text_xs()
+                        .text_color(rgba(GTV_TEXT_SECONDARY_RGBA))
+                        .whitespace_nowrap()
+                        .overflow_hidden()
+                        .child(subtitle),
+                ),
+        )
+}
+
 /// 16:9 Google TV「为你精选」招牌大横卡（304×171px，图内底部柔和暗角 + 评分/类型徽标）
 pub fn featured_backdrop_card(
     id: impl Into<ElementId>,

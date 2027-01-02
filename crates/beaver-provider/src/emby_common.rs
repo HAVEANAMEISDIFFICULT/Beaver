@@ -81,6 +81,7 @@ struct EmbyUserDataDto {
     playback_position_ticks: Option<i64>,
     played: Option<bool>,
     is_favorite: Option<bool>,
+    last_played_date: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -504,12 +505,13 @@ impl EmbyFamilyClient {
             Some(MediaKind::Channel) => "LiveTvChannel,TvChannel,Channel",
             Some(MediaKind::BoxSet) => "BoxSet",
             Some(MediaKind::Person) => "Person",
+            None if query.only_favorite => "Movie,Series,Episode,Video,MusicVideo,BoxSet",
             _ => "Movie,Series",
         };
         let mut params = vec![
             ("Recursive", "true".to_string()),
             ("IncludeItemTypes", include_types.to_string()),
-            ("Fields", "Overview,MediaSources,ProviderIds,Genres,OfficialRating,CommunityRating,CriticRating,ProductionYear,PremiereDate".to_string()),
+            ("Fields", "Overview,MediaSources,ProviderIds,Genres,OfficialRating,CommunityRating,CriticRating,ProductionYear,PremiereDate,DateCreated".to_string()),
             ("StartIndex", query.start_index.to_string()),
             ("Limit", query.limit.to_string()),
             ("SortBy", query.sort_by.emby_field().to_string()),
@@ -1564,6 +1566,9 @@ impl EmbyFamilyClient {
             series_name: dto.series_name,
             season_number: dto.parent_index_number,
             episode_number: dto.index_number,
+            date_created: dto.date_created,
+            premiere_date: dto.premiere_date,
+            last_played_at: user_data.last_played_date,
             extra_sources: Vec::new(),
         }
     }

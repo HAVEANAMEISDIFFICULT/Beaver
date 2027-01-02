@@ -3,9 +3,9 @@ use std::time::Instant;
 use beaver_core::{MediaItem, MediaKind, MediaLibrary, ServerListSort, SeriesClickAction};
 use beaver_ui_kit::{
     CANVAS_BG_RGBA, GTV_SURFACE_RGBA, GTV_TEXT_PRIMARY_RGBA, GTV_TEXT_SECONDARY_RGBA,
-    cinematic_loading_view, default_backdrop_placeholder, empty_state_card, floating_circle_btn,
-    gtv_primary_pill_btn, poster_card, provider_logo_image, resume_backdrop_card,
-    shimmer_light_overlay,
+    cinematic_loading_view, default_backdrop_placeholder, empty_state_card, favorite_episode_card,
+    floating_circle_btn, gtv_primary_pill_btn, poster_card, provider_logo_image,
+    resume_backdrop_card, shimmer_light_overlay,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
@@ -364,14 +364,20 @@ pub fn render_aggregate(
                     .iter()
                     .filter(|i| i.kind == MediaKind::Series)
                     .collect();
+                let episodes: Vec<&MediaItem> = group
+                    .favorite_items
+                    .iter()
+                    .filter(|i| i.kind == MediaKind::Episode)
+                    .collect();
                 let others: Vec<&MediaItem> = group
                     .favorite_items
                     .iter()
-                    .filter(|i| !matches!(i.kind, MediaKind::Movie | MediaKind::Series))
+                    .filter(|i| {
+                        !matches!(i.kind, MediaKind::Movie | MediaKind::Series | MediaKind::Episode)
+                    })
                     .collect();
 
                 let mut sub_y = cursor_y + AGG_FAV_HDR_H;
-                let mut sub_count = 0usize;
                 let mut srv_block = v_flex().w_full().min_w_0().flex_shrink_0().gap_3().child(
                     div()
                         .w_full()
@@ -386,46 +392,57 @@ pub fn render_aggregate(
                             cx,
                         )),
                 );
-                let sub_groups: [(&'static str, &str, &[&MediaItem]); 3] = [
-                    ("收藏的电影", "movie", &movies),
-                    ("收藏的剧", "series", &series),
-                    ("其他收藏", "other", &others),
+                let sub_groups: [(&'static str, &str, &[&MediaItem], bool); 4] = [
+                    ("收藏的电影", "movie", &movies, false),
+                    ("收藏的剧", "series", &series, false),
+                    ("收藏的集", "episode", &episodes, true),
+                    ("其他收藏", "other", &others, false),
                 ];
-                for (label, slug, list) in sub_groups {
+                for (label, slug, list, is_ep) in sub_groups {
                     if list.is_empty() {
                         continue;
                     }
-                    sub_count += 1;
+                    let row_h = if is_ep { 256.0 } else { AGG_FAV_SUBROW_H };
                     let r_top = sub_y + AGG_FAV_INNER_GAP;
-                    let r_bottom = r_top + AGG_FAV_SUBROW_H;
+                    let r_bottom = r_top + row_h;
                     sub_y = r_bottom;
                     if r_bottom < vis_top || r_top > vis_bottom {
-                        srv_block = srv_block
-                            .child(div().w_full().h(px(AGG_FAV_SUBROW_H)).flex_shrink_0());
+                        srv_block = srv_block.child(div().w_full().h(px(row_h)).flex_shrink_0());
                     } else {
                         let row_key = format!("agg:fav:{slug}:{}", group.server_id);
                         let row_handle = view.scroll_handle_for(&row_key);
+                        let row_el = if is_ep {
+                            render_fav_episode_hrow(
+                                view,
+                                &row_key,
+                                &row_handle,
+                                list,
+                                shimmer_phase,
+                                cx,
+                            )
+                        } else {
+                            render_poster_hrow(
+                                view,
+                                &row_key,
+                                &row_handle,
+                                list,
+                                shimmer_phase,
+                                cx,
+                            )
+                        };
                         srv_block = srv_block.child(
                             v_flex()
                                 .w_full()
-                                .h(px(AGG_FAV_SUBROW_H))
+                                .h(px(row_h))
                                 .min_w_0()
                                 .flex_shrink_0()
                                 .gap_1p5()
                                 .child(sub_group_label(label))
-                                .child(render_poster_hrow(
-                                    view,
-                                    &row_key,
-                                    &row_handle,
-                                    list,
-                                    shimmer_phase,
-                                    cx,
-                                )),
+                                .child(row_el),
                         );
                     }
                 }
-                let block_h = AGG_FAV_HDR_H
-                    + sub_count as f32 * (AGG_FAV_SUBROW_H + AGG_FAV_INNER_GAP);
+                let block_h = sub_y - cursor_y;
                 cursor_y += block_h + SEC_GAP;
                 content = content.child(srv_block);
             }
@@ -944,6 +961,91 @@ fn render_poster_hrow(
         rk_right,
         right_h,
         106.0,
+        cx,
+    )
+}
+
+fn render_fav_episode_hrow(
+    view: &BeaverAppView,
+    row_key: &str,
+    row_handle: &ScrollHandle,
+    items: &[&MediaItem],
+    shimmer_phase: f32,
+    cx: &mut Context<BeaverAppView>,
+) -> AnyElement {
+    let rk_wheel = row_key.to_string();
+    let rk_left = row_key.to_string();
+    let rk_right = row_key.to_string();
+    let wheel_h = row_handle.clone();
+    let left_h = row_handle.clone();
+    let right_h = row_handle.clone();
+    let cur_x = f32::from(row_handle.offset().x);
+    let max_x = f32::from(row_handle.max_offset().x).max(0.0);
+
+    let mut inner = h_flex()
+        .flex_shrink_0()
+        .items_start()
+        .px(px(40.))
+        .gap(px(16.))
+        .on_scroll(cx.listener(move |this, ev: &ScrollEvent, window, cx| {
+            match ev.delta {
+                ScrollDelta::Lines(lines) => {
+                    if lines.x.abs() > 0.01 {
+                        let px_dx = f32::from(ev.delta.pixel_delta(window.line_height()).x);
+                        this.smooth_scroll.add_delta(
+                            &rk_wheel,
+                            &wheel_h,
+                            ScrollAxis::Horizontal,
+                            px_dx * 2.4,
+                            11.5,
+                        );
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                }
+                ScrollDelta::Pixels(_) => {
+                    this.smooth_scroll.cancel(&rk_wheel);
+                }
+            }
+        }));
+
+    for (i, item) in items.iter().enumerate() {
+        let img_url = item
+            .episode_still_url()
+            .or(item.backdrop_url.as_deref())
+            .or(item.poster_url.as_deref());
+        let (img_path, _) = view.services.fetch_image(img_url, &item.server_id, false);
+        let shimmer = if img_path.is_none() && view.services.is_image_loading(img_url) {
+            Some(shimmer_phase)
+        } else {
+            None
+        };
+        let item_c = (*item).clone();
+        inner = inner.child(
+            favorite_episode_card(
+                ElementId::Name(format!("{row_key}-{i}-{}", item.id).into()),
+                item,
+                img_path,
+                shimmer,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.open_detail(item_c.clone(), cx);
+            })),
+        );
+    }
+
+    wrap_hrow_with_arrows(
+        row_key,
+        row_handle,
+        inner,
+        cur_x,
+        max_x,
+        items.len() >= 3,
+        rk_left,
+        left_h,
+        rk_right,
+        right_h,
+        70.0,
         cx,
     )
 }

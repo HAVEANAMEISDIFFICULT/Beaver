@@ -664,3 +664,49 @@ async fn emby_episodes_map_distinct_per_episode_stills_without_inheriting_series
         "backdrop_url keeps series backdrop fallback"
     );
 }
+
+#[tokio::test]
+async fn emby_favorite_query_includes_episodes_and_maps_timestamps() {
+    let captured = Arc::new(Mutex::new(Vec::<String>::new()));
+    let captured_c = Arc::clone(&captured);
+    let base = spawn_router(move |req| {
+        if let Ok(mut list) = captured_c.lock() {
+            list.push(req.to_string());
+        }
+        if req.starts_with("GET /Users/u1/Items?") {
+            return (
+                200,
+                r#"{"Items":[
+                    {"Id":"ep-fav","Name":"多虑者鲜决。I","Type":"Episode","SeriesId":"s1","SeriesName":"魔法使的新娘","ParentIndexNumber":2,"IndexNumber":9,"DateCreated":"2026-05-01T10:00:00Z","PremiereDate":"2023-06-01T00:00:00Z","ImageTags":{"Primary":"ep-p1"},"UserData":{"IsFavorite":true,"LastPlayedDate":"2026-12-20T21:30:00Z"}}
+                ],"TotalRecordCount":1}"#.into(),
+            );
+        }
+        (404, "{}".into())
+    })
+    .await;
+
+    let pool = HttpClientPool::new();
+    let srv = mock_server("emby-fav", "Emby Fav", ProviderKind::Emby, base.clone());
+    let emby = EmbyProvider::new(srv, base, Some("r1".into()), pool);
+    let paged = emby
+        .query_items(&beaver_core::ItemQuery {
+            only_favorite: true,
+            limit: 200,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    assert_eq!(paged.items.len(), 1);
+    let ep = &paged.items[0];
+    assert_eq!(ep.kind, beaver_core::MediaKind::Episode);
+    assert_eq!(ep.date_created.as_deref(), Some("2026-05-01T10:00:00Z"));
+    assert_eq!(ep.premiere_date.as_deref(), Some("2023-06-01T00:00:00Z"));
+    assert_eq!(ep.last_played_at.as_deref(), Some("2026-12-20T21:30:00Z"));
+
+    let reqs = captured.lock().unwrap();
+    let req = reqs.last().expect("expected favorite query request");
+    assert!(req.contains("IncludeItemTypes=Movie,Series,Episode"), "got: {req}");
+    assert!(req.contains("DateCreated"), "got: {req}");
+    assert!(req.contains("Filters=IsFavorite"), "got: {req}");
+}

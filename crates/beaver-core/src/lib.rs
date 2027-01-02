@@ -14,11 +14,11 @@ pub use config::{
     parse_default_speed, subtitle_font_scale,
 };
 pub use media::{
-    ChapterInfo, CrossServerSource, ExternalLinkInfo, ExternalSubtitleTrack, GalleryImageInfo,
-    ItemQuery, ItemSortBy, MediaDetail, MediaItem, MediaKind, MediaLibrary, MediaSourceInfo,
-    MediaStreamInfo, OnlineSubtitleItem, PagedResult, PersonInfo, PlaybackInfo, PlaybackQuality,
-    PlaybackResolveOptions, ProgressReport, SeasonInfo, SeriesTree, SkipSegment, SkipSegmentKind,
-    TrickplayInfo,
+    ChapterInfo, CrossServerSource, ExternalLinkInfo, ExternalSubtitleTrack, FavoriteSortBy,
+    GalleryImageInfo, ItemQuery, ItemSortBy, MediaDetail, MediaItem, MediaKind, MediaLibrary,
+    MediaSourceInfo, MediaStreamInfo, OnlineSubtitleItem, PagedResult, PersonInfo, PlaybackInfo,
+    PlaybackQuality, PlaybackResolveOptions, ProgressReport, SeasonInfo, SeriesTree, SkipSegment,
+    SkipSegmentKind, TrickplayInfo, compare_favorite_items,
 };
 pub use paths::{
     app_data_dir, backup_dir, crashes_dir, data_cache_dir, db_path, image_cache_dir,

@@ -215,7 +215,7 @@ impl MediaAggregator {
                 let kind = p.kind();
                 let fav_query = ItemQuery {
                     only_favorite: true,
-                    limit: 60,
+                    limit: 120,
                     ..Default::default()
                 };
                 let res = timeout(SINGLE_SERVER_TIMEOUT, async {
@@ -560,6 +560,9 @@ mod tests {
             series_name: None,
             season_number: None,
             episode_number: None,
+            date_created: None,
+            premiere_date: None,
+            last_played_at: None,
             extra_sources: Vec::new(),
         }
     }

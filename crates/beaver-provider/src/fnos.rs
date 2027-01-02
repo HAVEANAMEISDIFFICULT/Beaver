@@ -243,6 +243,12 @@ impl FnosProvider {
             series_name: first_str(val, &["parent_title", "series_name"]),
             season_number: first_i32(val, &["season_number", "season"]),
             episode_number: first_i32(val, &["episode_number", "episode", "index"]),
+            date_created: first_str(val, &["date_created", "created_at", "add_time"]),
+            premiere_date: first_str(val, &["premiere_date", "release_date", "air_date"]),
+            last_played_at: first_str(
+                val,
+                &["last_played_at", "last_played_date", "watched_at", "play_time"],
+            ),
             extra_sources: Vec::new(),
         })
     }

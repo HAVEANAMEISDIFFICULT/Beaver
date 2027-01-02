@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use regex::RegexBuilder;
 use serde::{Deserialize, Serialize};
 
-use crate::media::{MediaSourceInfo, PlaybackQuality};
+use crate::media::{FavoriteSortBy, MediaSourceInfo, PlaybackQuality};
 use crate::server::ProxyMode;
 
 /// `libmpv` `sub-ass-override` 模式（控制是否覆盖 ASS/SSA 字幕原始样式）
@@ -785,6 +785,10 @@ pub struct AppSettings {
     pub detail_title_style: DetailTitleStyle,
     pub cast_avatar_style: CastAvatarStyle,
     pub episode_backdrop_style: EpisodeBackdropStyle,
+    #[serde(default)]
+    pub favorite_sort_by: FavoriteSortBy,
+    #[serde(default = "default_true")]
+    pub favorite_sort_desc: bool,
 
     // ── 通用 / 备份与同步 / 网络 ─────────────────────────────────
     pub webdav_url: String,
@@ -883,6 +887,8 @@ impl Default for AppSettings {
             detail_title_style: DetailTitleStyle::default(),
             cast_avatar_style: CastAvatarStyle::default(),
             episode_backdrop_style: EpisodeBackdropStyle::default(),
+            favorite_sort_by: FavoriteSortBy::default(),
+            favorite_sort_desc: true,
 
             webdav_url: String::new(),
             sync_auto_scrobble: default_true(),

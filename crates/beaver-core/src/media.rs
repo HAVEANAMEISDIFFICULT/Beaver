@@ -141,6 +141,15 @@ pub struct MediaItem {
     pub season_number: Option<i32>,
     #[serde(default)]
     pub episode_number: Option<i32>,
+    /// 入库/添加时间（ISO-8601，来自服务端 `DateCreated`）
+    #[serde(default)]
+    pub date_created: Option<String>,
+    /// 发行/首播时间（ISO-8601，来自服务端 `PremiereDate`）
+    #[serde(default)]
+    pub premiere_date: Option<String>,
+    /// 上次观看时间（ISO-8601，来自服务端 `UserData.LastPlayedDate`）
+    #[serde(default)]
+    pub last_played_at: Option<String>,
     #[serde(default)]
     pub extra_sources: Vec<CrossServerSource>,
 }
@@ -437,6 +446,7 @@ pub struct PlaybackInfo {
 pub enum ItemSortBy {
     #[default]
     DateCreated,
+    DatePlayed,
     Rating,
     PremiereDate,
     SortName,
@@ -445,6 +455,7 @@ pub enum ItemSortBy {
 impl ItemSortBy {
     pub const ALL: &'static [ItemSortBy] = &[
         Self::DateCreated,
+        Self::DatePlayed,
         Self::Rating,
         Self::PremiereDate,
         Self::SortName,
@@ -453,6 +464,7 @@ impl ItemSortBy {
     pub fn display_name(self) -> &'static str {
         match self {
             Self::DateCreated => "入库时间",
+            Self::DatePlayed => "上次观看",
             Self::Rating => "评分",
             Self::PremiereDate => "上映日期",
             Self::SortName => "名称",
@@ -462,11 +474,131 @@ impl ItemSortBy {
     pub fn emby_field(self) -> &'static str {
         match self {
             Self::DateCreated => "DateCreated,SortName",
+            Self::DatePlayed => "DatePlayed,SortName",
             Self::Rating => "CommunityRating,SortName",
             Self::PremiereDate => "PremiereDate,SortName",
             Self::SortName => "SortName",
         }
     }
+}
+
+/// 收藏页排序维度
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FavoriteSortBy {
+    #[default]
+    DateCreated,
+    LastPlayed,
+    PremiereDate,
+    Name,
+}
+
+impl FavoriteSortBy {
+    pub const ALL: &'static [Self] = &[
+        Self::DateCreated,
+        Self::LastPlayed,
+        Self::PremiereDate,
+        Self::Name,
+    ];
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::DateCreated => "添加时间",
+            Self::LastPlayed => "上次观看",
+            Self::PremiereDate => "发行时间",
+            Self::Name => "名称",
+        }
+    }
+}
+
+/// 归一化 ISO-8601 时间字符串以便字典序可靠比较（精确到秒 `YYYY-MM-DDTHH:MM:SS`）
+fn normalize_sort_ts(raw: Option<&str>) -> Option<String> {
+    let s = raw?.trim();
+    if s.len() < 10 {
+        return None;
+    }
+    let normalized = s.replace(' ', "T");
+    if normalized.len() >= 19 {
+        Some(normalized[..19].to_string())
+    } else {
+        Some(format!("{normalized}T00:00:00")[..19].to_string())
+    }
+}
+
+fn effective_last_played_ts(
+    item: &MediaItem,
+    local_last_played: &std::collections::HashMap<(String, String), String>,
+) -> Option<String> {
+    let srv = normalize_sort_ts(item.last_played_at.as_deref());
+    let loc = local_last_played
+        .get(&(item.server_id.clone(), item.id.clone()))
+        .and_then(|s| normalize_sort_ts(Some(s.as_str())));
+    match (srv, loc) {
+        (Some(a), Some(b)) => Some(if a >= b { a } else { b }),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    }
+}
+
+fn compare_optional_ts(
+    a: Option<String>,
+    b: Option<String>,
+    desc: bool,
+) -> std::cmp::Ordering {
+    match (a, b) {
+        (Some(ta), Some(tb)) => {
+            if desc {
+                tb.cmp(&ta)
+            } else {
+                ta.cmp(&tb)
+            }
+        }
+        // 无时间戳项（如未观看或缺少日期）始终排在末尾
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (None, None) => std::cmp::Ordering::Equal,
+    }
+}
+
+/// 收藏页通用排序比较器（支持添加时间 / 上次观看 / 发行时间 / 名称，叠加本地播放历史兜底）
+pub fn compare_favorite_items(
+    a: &MediaItem,
+    b: &MediaItem,
+    sort_by: FavoriteSortBy,
+    desc: bool,
+    local_last_played: &std::collections::HashMap<(String, String), String>,
+) -> std::cmp::Ordering {
+    let ord = match sort_by {
+        FavoriteSortBy::DateCreated => {
+            let ka = normalize_sort_ts(a.date_created.as_deref())
+                .or_else(|| normalize_sort_ts(a.premiere_date.as_deref()))
+                .or_else(|| a.year.map(|y| format!("{y:04}-01-01T00:00:00")));
+            let kb = normalize_sort_ts(b.date_created.as_deref())
+                .or_else(|| normalize_sort_ts(b.premiere_date.as_deref()))
+                .or_else(|| b.year.map(|y| format!("{y:04}-01-01T00:00:00")));
+            compare_optional_ts(ka, kb, desc)
+        }
+        FavoriteSortBy::LastPlayed => {
+            let ka = effective_last_played_ts(a, local_last_played);
+            let kb = effective_last_played_ts(b, local_last_played);
+            compare_optional_ts(ka, kb, desc)
+        }
+        FavoriteSortBy::PremiereDate => {
+            let ka = normalize_sort_ts(a.premiere_date.as_deref())
+                .or_else(|| a.year.map(|y| format!("{y:04}-01-01T00:00:00")));
+            let kb = normalize_sort_ts(b.premiere_date.as_deref())
+                .or_else(|| b.year.map(|y| format!("{y:04}-01-01T00:00:00")));
+            compare_optional_ts(ka, kb, desc)
+        }
+        FavoriteSortBy::Name => {
+            let la = a.title.to_lowercase();
+            let lb = b.title.to_lowercase();
+            if desc { lb.cmp(&la) } else { la.cmp(&lb) }
+        }
+    };
+    ord.then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
+        .then_with(|| a.id.cmp(&b.id))
 }
 
 /// 媒体库查询与多维筛选条件
@@ -619,6 +751,9 @@ mod tests {
             series_name: None,
             season_number: Some(1),
             episode_number: Some(1),
+            date_created: None,
+            premiere_date: None,
+            last_played_at: None,
             extra_sources: Vec::new(),
         }
     }
@@ -643,5 +778,51 @@ mod tests {
         // 若 poster_url 继承自整剧 ID，则不应被当作单集剧照返回
         ep.poster_url = Some("https://emby/Items/series1/Images/Primary?maxWidth=420&tag=sp".into());
         assert_eq!(ep.episode_still_url(), None);
+    }
+
+    #[test]
+    fn compare_favorite_items_sorts_by_dates_and_local_last_played() {
+        let mut a = sample_episode("a");
+        a.title = "Alpha".into();
+        a.date_created = Some("2025-01-01T10:00:00Z".into());
+        a.premiere_date = Some("2020-05-01T00:00:00Z".into());
+        a.last_played_at = Some("2026-01-01T12:00:00Z".into());
+
+        let mut b = sample_episode("b");
+        b.title = "Beta".into();
+        b.date_created = Some("2026-03-01T10:00:00Z".into());
+        b.premiere_date = Some("2024-02-01T00:00:00Z".into());
+        b.last_played_at = None;
+
+        let mut c = sample_episode("c");
+        c.title = "Gamma".into();
+        c.date_created = Some("2024-06-01T10:00:00Z".into());
+        c.premiere_date = Some("2018-01-01T00:00:00Z".into());
+        c.last_played_at = None;
+
+        let mut local_map = std::collections::HashMap::new();
+        // 本地观看历史覆盖 c，使其成为最新观看；b 仍未观看应排最后
+        local_map.insert(("srv1".into(), "c".into()), "2026-12-01T08:00:00+00:00".into());
+
+        // 按添加时间降序：b -> a -> c
+        let mut items = vec![a.clone(), b.clone(), c.clone()];
+        items.sort_by(|x, y| compare_favorite_items(x, y, FavoriteSortBy::DateCreated, true, &local_map));
+        assert_eq!(items.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), vec!["b", "a", "c"]);
+
+        // 按添加时间升序：c -> a -> b
+        items.sort_by(|x, y| compare_favorite_items(x, y, FavoriteSortBy::DateCreated, false, &local_map));
+        assert_eq!(items.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), vec!["c", "a", "b"]);
+
+        // 按上次观看降序：c(本地最新) -> a(服务端) -> b(未看置后)
+        items.sort_by(|x, y| compare_favorite_items(x, y, FavoriteSortBy::LastPlayed, true, &local_map));
+        assert_eq!(items.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), vec!["c", "a", "b"]);
+
+        // 按上次观看升序：a -> c -> b(未看仍置后)
+        items.sort_by(|x, y| compare_favorite_items(x, y, FavoriteSortBy::LastPlayed, false, &local_map));
+        assert_eq!(items.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), vec!["a", "c", "b"]);
+
+        // 按发行时间降序：b -> a -> c
+        items.sort_by(|x, y| compare_favorite_items(x, y, FavoriteSortBy::PremiereDate, true, &local_map));
+        assert_eq!(items.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), vec!["b", "a", "c"]);
     }
 }

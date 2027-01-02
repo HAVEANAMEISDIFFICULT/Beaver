@@ -119,6 +119,40 @@ impl HistoryStore {
         })
     }
 
+    /// 汇总每个条目的最近观看时间戳 `(server_id, item_id)` -> RFC3339（同时关联其所属 `series_id`）
+    pub fn last_watched_by_item(&self) -> Result<HashMap<(String, String), String>, StorageError> {
+        self.db.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT server_id, item_id, series_id, updated_at FROM play_history",
+            )?;
+            let rows = stmt.query_map([], |row| {
+                let sid: String = row.get(0)?;
+                let iid: String = row.get(1)?;
+                let series_id: Option<String> = row.get(2)?;
+                let ts: String = row.get(3)?;
+                Ok((sid, iid, series_id, ts))
+            })?;
+            let mut map: HashMap<(String, String), String> = HashMap::new();
+            let mut update_max = |key: (String, String), ts: &str| {
+                match map.get_mut(&key) {
+                    Some(cur) if ts > cur.as_str() => *cur = ts.to_string(),
+                    Some(_) => {}
+                    None => {
+                        map.insert(key, ts.to_string());
+                    }
+                }
+            };
+            for r in rows {
+                let (sid, iid, series_id, ts) = r?;
+                update_max((sid.clone(), iid), &ts);
+                if let Some(ser_id) = series_id.filter(|s| !s.trim().is_empty()) {
+                    update_max((sid, ser_id), &ts);
+                }
+            }
+            Ok(map)
+        })
+    }
+
     /// 汇总每台服务器的最近观看时间戳（RFC3339）
     pub fn last_watched_by_server(&self) -> Result<HashMap<String, String>, StorageError> {
         self.db.with_conn(|conn| {

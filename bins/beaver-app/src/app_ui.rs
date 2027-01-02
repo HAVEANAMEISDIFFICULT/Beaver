@@ -58,6 +58,7 @@ use crate::state::{AppRoute, AppServices, SettingsTab};
 use crate::supervisor::{PlayerSessionStatus, SupervisorAction};
 use crate::views;
 use crate::views::aggregate::AggregateTab;
+use crate::views::favorites::FavoriteCategory;
 use crate::views::server_panel::ServerModal;
 
 use serde::{Deserialize, Serialize};
@@ -169,6 +170,7 @@ pub struct BeaverAppView {
     pub switch_motion: SwitchMotion,
     pub active_server_modal: Option<ServerModal>,
     pub server_last_watched: HashMap<String, String>,
+    pub item_last_watched: HashMap<(String, String), String>,
     pub server_media_counts: HashMap<String, (usize, usize)>,
     pub modal_history_items: Vec<beaver_storage::LocalPlayHistory>,
 
@@ -197,6 +199,7 @@ pub struct BeaverAppView {
     favorites_loaded_server_id: Option<String>,
     favorites_requested_server_id: Option<String>,
     favorites_loaded_once: bool,
+    pub favorite_category_filter: Option<FavoriteCategory>,
     pub favorites_scroll_handle: UniformListScrollHandle,
 
     // 媒体库态
@@ -882,6 +885,10 @@ impl BeaverAppView {
             .history_store
             .last_watched_by_server()
             .unwrap_or_default();
+        let item_last_watched = services
+            .history_store
+            .last_watched_by_item()
+            .unwrap_or_default();
         let mut view = Self {
             services,
             route: AppRoute::Home,
@@ -898,6 +905,7 @@ impl BeaverAppView {
             switch_motion: SwitchMotion::new(),
             active_server_modal: None,
             server_last_watched,
+            item_last_watched,
             server_media_counts: HashMap::new(),
             modal_history_items: Vec::new(),
             home_feed: Arc::new(HomeFeed::default()),
@@ -920,6 +928,7 @@ impl BeaverAppView {
             favorites_loaded_server_id: None,
             favorites_requested_server_id: None,
             favorites_loaded_once: false,
+            favorite_category_filter: None,
             favorites_scroll_handle: UniformListScrollHandle::new(),
             library_query: ItemQuery::default(),
             library_items: Arc::new(Vec::new()),
@@ -1900,7 +1909,7 @@ impl BeaverAppView {
         self.aggregate_req_id = self.aggregate_req_id.wrapping_add(1);
         let req_id = self.aggregate_req_id;
         self.aggregate_loading = true;
-        let cache_key = "aggregate:v2:all".to_string();
+        let cache_key = "aggregate:v3:all".to_string();
         let use_cache = self.app_settings.data_cache_enabled;
         let ttl_days = self.app_settings.data_cache_ttl_days;
         let data_cache = Arc::clone(&self.services.data_cache);
@@ -1986,7 +1995,14 @@ impl BeaverAppView {
             self.favorites_loaded_once = false;
             return;
         }
+        self.item_last_watched = self
+            .services
+            .history_store
+            .last_watched_by_item()
+            .unwrap_or_default();
         self.smooth_scroll.cancel("page:favorites");
+        self.scroll_handle_for("page:favorites")
+            .set_offset(point(px(0.), px(0.)));
         self.favorites_base_scroll_handle()
             .set_offset(point(px(0.), px(0.)));
         self.favorites_req_id = self.favorites_req_id.wrapping_add(1);
@@ -1995,7 +2011,7 @@ impl BeaverAppView {
         let selected = self.selected_server_id.clone();
         self.favorites_requested_server_id = selected.clone();
         let cache_key = format!(
-            "favorites:v2:srv={}",
+            "favorites:v3:srv={}",
             selected.as_deref().unwrap_or("all")
         );
         let use_cache = self.app_settings.data_cache_enabled;
@@ -2012,7 +2028,7 @@ impl BeaverAppView {
         let inbox = Arc::clone(&self.inbox);
         self.services.runtime.spawn(async move {
             let (items, warnings) =
-                MediaAggregator::fetch_favorites(providers, selected.as_deref(), 60).await;
+                MediaAggregator::fetch_favorites(providers, selected.as_deref(), 200).await;
             if use_cache && (warnings.is_empty() || !items.is_empty()) {
                 let _ = data_cache.put_json(&cache_key, &items);
             }
@@ -4121,6 +4137,9 @@ impl BeaverAppView {
                     series_name: None,
                     season_number: None,
                     episode_number: None,
+                    date_created: None,
+                    premiere_date: None,
+                    last_played_at: None,
                     extra_sources: Vec::new(),
                 };
                 if let Some(s) = self.servers.iter().find(|x| x.id == sid) {
@@ -4161,6 +4180,9 @@ impl BeaverAppView {
                     series_name: None,
                     season_number: None,
                     episode_number: None,
+                    date_created: None,
+                    premiere_date: None,
+                    last_played_at: None,
                     extra_sources: Vec::new(),
                 };
                 self.launch_item_playback(stub, None, cx);
@@ -4478,6 +4500,11 @@ impl BeaverAppView {
             .services
             .history_store
             .last_watched_by_server()
+            .unwrap_or_default();
+        self.item_last_watched = self
+            .services
+            .history_store
+            .last_watched_by_item()
             .unwrap_or_default();
         let valid_ids: std::collections::HashSet<&str> =
             self.servers.iter().map(|s| s.id.as_str()).collect();
@@ -5716,7 +5743,11 @@ impl BeaverAppView {
             return (-f32::from(self.library_base_scroll_handle().offset().y)).max(0.0);
         }
         if matches!(self.route, AppRoute::Favorites) {
-            return (-f32::from(self.favorites_base_scroll_handle().offset().y)).max(0.0);
+            return if self.favorite_category_filter.is_some() {
+                (-f32::from(self.favorites_base_scroll_handle().offset().y)).max(0.0)
+            } else {
+                (-f32::from(self.scroll_handle_for("page:favorites").offset().y)).max(0.0)
+            };
         }
         let key = match self.route {
             AppRoute::Home => Some("page:home"),
